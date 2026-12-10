@@ -11,7 +11,7 @@ function sumarAnio(fecha) {
 
 async function recalcularSoporte(client, clienteId) {
   const { rows } = await client.query(
-    `SELECT fecha, concepto FROM pagos WHERE cliente_id=$1
+    `SELECT to_char(fecha, 'YYYY-MM-DD') AS fecha, concepto FROM pagos WHERE cliente_id=$1
      AND concepto IN ('PAGO_UNICO','RENOVACION_SOPORTE') ORDER BY fecha, id`,
     [clienteId],
   );
