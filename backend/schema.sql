@@ -35,6 +35,10 @@ CREATE TABLE clientes (
     -- Plan de pago del cliente
     periodo       TEXT        NOT NULL DEFAULT 'MENSUAL'
                   CHECK (periodo IN ('MENSUAL','TRIMESTRAL','SEMESTRAL','ANUAL')),
+    modalidad     TEXT        NOT NULL DEFAULT 'RECURRENTE'
+                  CHECK (modalidad IN ('RECURRENTE','PAGO_UNICO')),
+    precio_soporte NUMERIC(10,2) NOT NULL DEFAULT 250 CHECK (precio_soporte >= 0),
+    soporte_hasta DATE,
     notas         TEXT,
     creado_en     TIMESTAMPTZ NOT NULL DEFAULT now()
 );
@@ -51,6 +55,8 @@ CREATE TABLE pagos (
     monto_total  NUMERIC(10,2) NOT NULL CHECK (monto_total >= 0),
     medio        TEXT        NOT NULL CHECK (medio IN ('EFECTIVO','BCP','BN','YAPE')),
     comprobante  TEXT,
+    concepto     TEXT        NOT NULL DEFAULT 'CUOTA'
+                 CHECK (concepto IN ('CUOTA','PAGO_UNICO','RENOVACION_SOPORTE')),
     creado_en    TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 

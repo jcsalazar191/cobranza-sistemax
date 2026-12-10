@@ -21,7 +21,7 @@ function pasaFiltro(c, filtro) {
   switch (filtro) {
     case 'morosos':   return c.activo && c.meses_debe >= 1;
     case 'criticos':  return c.activo && c.estado === 3;
-    case 'porvencer': return c.activo && c.deuda === 0 && c.meses_cobertura === 0;
+    case 'porvencer': return c.activo && c.modalidad !== 'PAGO_UNICO' && c.deuda === 0 && c.meses_cobertura === 0;
     case 'aldia':     return c.activo && c.estado === 0;
     case 'inactivos': return !c.activo;
     default:          return c.activo; // "Todos" = solo activos; los de baja viven en Inactivos
@@ -216,7 +216,10 @@ export default function App() {
 
   // Anular un pago: revierte pagado_hasta y refresca el detalle del cliente abierto.
   async function anularPago(cliente, pago) {
-    if (!confirm(`Anular el pago de ${pago.meses} mes(es)? Se retrocede "pagado hasta" esos meses.`)) return;
+    const descripcion = pago.concepto === 'PAGO_UNICO' ? 'el pago único y el año de soporte'
+      : pago.concepto === 'RENOVACION_SOPORTE' ? 'la renovación y su año de soporte'
+        : `el pago de ${pago.meses} mes(es) y retroceder "pagado hasta"`;
+    if (!confirm(`Anular ${descripcion}?`)) return;
     try {
       await api.eliminarPago(pago.id);
       const detalle = await api.obtenerCliente(cliente.id);

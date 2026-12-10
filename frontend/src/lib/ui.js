@@ -128,8 +128,11 @@ export function linkRecibo(cliente, pago) {
   const monto = fmt.format(Number(pago?.monto_total ?? pago?.monto ?? 0) || 0);
   const fecha = String(pago?.fecha ?? '').slice(0, 10);
   const vencimiento = cliente?.fecha_vencimiento_label ?? cliente?.pagado_hasta_label ?? '';
-  const msg = `Hola ${cliente.nombre ?? ''}, confirmamos su pago de S/ ${monto}${fecha ? ` recibido el ${fecha}` : ''}.`
-    + (vencimiento ? ` Su proximo pago es ${vencimiento}.` : '')
+  const concepto = pago?.concepto === 'PAGO_UNICO' ? 'compra de pago unico'
+    : pago?.concepto === 'RENOVACION_SOPORTE' ? 'renovacion anual de soporte' : 'pago';
+  const msg = `Hola ${cliente.nombre ?? ''}, confirmamos su ${concepto} de S/ ${monto}${fecha ? ` recibido el ${fecha}` : ''}.`
+    + (cliente?.modalidad === 'PAGO_UNICO' && vencimiento ? ` Su soporte queda vigente hasta ${vencimiento}.`
+      : vencimiento ? ` Su proximo pago es ${vencimiento}.` : '')
     + ' Gracias por su pago!';
   return `https://wa.me/51${cliente.whatsapp}?text=${encodeURIComponent(msg)}`;
 }

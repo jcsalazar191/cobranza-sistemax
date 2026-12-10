@@ -4,23 +4,28 @@ import { IconWhatsapp, IconCheck, IconClock } from './Icons.jsx';
 export default function ClienteCard({ cliente, onAbrir, onPago, onRecordar, plantillaDeuda, plantillaAldia }) {
   const meta = estadoMeta(cliente.estado);
   const inactivo = !cliente.activo;
+  const pagoUnico = cliente.modalidad === 'PAGO_UNICO';
   const link = linkRecordatorio(cliente, plantillaDeuda, plantillaAldia);
   const aviso = haceDias(cliente.ultimo_recordatorio);
   // Por vencer: al dia pero solo cubierto hasta este mes.
-  const porVencer = cliente.activo && cliente.deuda === 0 && cliente.meses_cobertura === 0;
+  const porVencer = !pagoUnico && cliente.activo && cliente.deuda === 0 && cliente.meses_cobertura === 0;
   // Recordar solo si DEBE (cobro). Si esta al dia o por vencer, no se muestra.
-  const mostrarRecordar = Number(cliente.deuda) > 0;
+  const mostrarRecordar = !pagoUnico && Number(cliente.deuda) > 0;
 
   // Semestral/anual con deuda: se cobra el periodo completo -> badge del plan en color fuerte
   // (no el "1 MES" amarillo, que se veia leve aunque deba todo el periodo).
   const periodoDebt = cliente.activo && cliente.deuda > 0 && (cliente.periodo === 'SEMESTRAL' || cliente.periodo === 'ANUAL');
   const fuerte = cliente.estado >= 3;
-  const chipCls = porVencer
+  const chipCls = pagoUnico
+    ? cliente.soporte_estado === 'VIGENTE' ? 'bg-sky-500/15 text-sky-300' : 'bg-amber-500/15 text-amber-300'
+    : porVencer
     ? 'bg-amber-500/15 text-amber-300'
     : periodoDebt
       ? (fuerte ? 'bg-red-500/15 text-red-300' : 'bg-orange-500/15 text-orange-300')
       : meta.chip;
-  const badgeLabel = porVencer
+  const badgeLabel = pagoUnico
+    ? (cliente.soporte_estado === 'VIGENTE' ? 'SOPORTE VIGENTE' : cliente.soporte_estado === 'VENCIDO' ? 'SOPORTE VENCIDO' : 'SIN COMPRA')
+    : porVencer
     ? 'POR VENCER'
     : periodoDebt
       ? `${periodoMeta(cliente.periodo).label.toUpperCase()} VENC.`
@@ -28,8 +33,8 @@ export default function ClienteCard({ cliente, onAbrir, onPago, onRecordar, plan
   const deudaCls = cliente.deuda > 0
     ? (periodoDebt ? (fuerte ? 'text-red-300' : 'text-orange-300') : meta.text)
     : 'text-slate-500';
-  const dotCls = periodoDebt ? (fuerte ? 'bg-red-500' : 'bg-orange-400') : meta.dot;
-  const ringCls = periodoDebt ? (fuerte ? 'border-red-500/50' : 'border-orange-500/40') : meta.ring;
+  const dotCls = pagoUnico ? (cliente.soporte_estado === 'VIGENTE' ? 'bg-sky-400' : 'bg-amber-400') : periodoDebt ? (fuerte ? 'bg-red-500' : 'bg-orange-400') : meta.dot;
+  const ringCls = pagoUnico ? (cliente.soporte_estado === 'VIGENTE' ? 'border-sky-500/30' : 'border-amber-500/30') : periodoDebt ? (fuerte ? 'border-red-500/50' : 'border-orange-500/40') : meta.ring;
 
   return (
     <article
@@ -45,8 +50,8 @@ export default function ClienteCard({ cliente, onAbrir, onPago, onRecordar, plan
           </div>
           <p className="mt-1 text-sm text-slate-400">
             <span className="tabular">{soles(cliente.monto)}</span>
-            <span className="text-slate-600"> / mes</span>
-            {cliente.periodo && cliente.periodo !== 'MENSUAL' && !periodoDebt && (
+            <span className="text-slate-600">{pagoUnico ? ' · pago único' : ' / mes'}</span>
+            {cliente.periodo && cliente.periodo !== 'MENSUAL' && !periodoDebt && !pagoUnico && (
               <span className="ml-2 text-[11px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-400">
                 {periodoMeta(cliente.periodo).label}
               </span>
@@ -59,9 +64,7 @@ export default function ClienteCard({ cliente, onAbrir, onPago, onRecordar, plan
           <span className={`inline-block text-[11px] font-semibold px-2 py-0.5 rounded-full ${chipCls}`}>
             {badgeLabel}
           </span>
-          <p className={`mt-1 tabular text-lg font-bold ${deudaCls}`}>
-            {soles(cliente.deuda)}
-          </p>
+          {!pagoUnico && <p className={`mt-1 tabular text-lg font-bold ${deudaCls}`}>{soles(cliente.deuda)}</p>}
         </div>
       </div>
 
@@ -70,10 +73,16 @@ export default function ClienteCard({ cliente, onAbrir, onPago, onRecordar, plan
           {cliente.ultimo_pago_fecha && (
             <span className="block">Último pago: <span className="text-slate-300">{fechaLegible(cliente.ultimo_pago_fecha)}</span></span>
           )}
-          <span className={Number(cliente.deuda) > 0 ? 'text-amber-300' : 'text-slate-400'}>
-            {resumenEstadoPago(cliente)}
-          </span>
-          {cliente.meses_cobertura > 0 && (
+          {pagoUnico ? (
+            <span className={cliente.soporte_estado === 'VIGENTE' ? 'text-sky-300' : 'text-amber-300'}>
+              {cliente.soporte_estado === 'VIGENTE'
+                ? `Soporte hasta ${fechaLegible(cliente.soporte_hasta)} · renovación ${soles(cliente.precio_soporte)}/año`
+                : cliente.soporte_estado === 'VENCIDO' ? `Soporte venció ${fechaLegible(cliente.soporte_hasta)}` : 'Pago único pendiente de registrar'}
+            </span>
+          ) : (
+            <span className={Number(cliente.deuda) > 0 ? 'text-amber-300' : 'text-slate-400'}>{resumenEstadoPago(cliente)}</span>
+          )}
+          {!pagoUnico && cliente.meses_cobertura > 0 && (
             <span className="block text-slate-600">{cliente.meses_cobertura} meses de cobertura por delante</span>
           )}
           {Number(cliente.saldo) > 0 && (
@@ -93,7 +102,7 @@ export default function ClienteCard({ cliente, onAbrir, onPago, onRecordar, plan
           onClick={() => onPago(cliente)}
           className="h-11 inline-flex items-center justify-center gap-1.5 rounded-xl bg-emerald-500 text-slate-950 font-semibold text-sm hover:bg-emerald-400 transition-colors cursor-pointer"
         >
-          <IconCheck width={18} height={18} /> Registre pago
+          <IconCheck width={18} height={18} /> {pagoUnico ? (cliente.soporte_hasta ? 'Renovar soporte' : 'Registrar compra') : 'Registre pago'}
         </button>
         {mostrarRecordar && (link ? (
           <a

@@ -159,14 +159,16 @@ chatCobroRouter.post('/', async (req, res, next) => {
     const { rows } = await query('SELECT * FROM clientes ORDER BY nombre');
     const clientes = rows.map((c) => enriquecerCliente(c));
     const lista = clientes
-      .map((c) => `${c.id}: ${c.nombre} | ${c.periodo} | cuota S/${c.monto}/mes | ${c.activo ? 'activo' : 'inactivo'} | debe S/${c.deuda} (${c.meses_debe}m) | ${c.deuda > 0 ? 'periodos pendientes' : 'proximo pago'} ${c.fecha_vencimiento_label}`)
+      .map((c) => c.modalidad === 'PAGO_UNICO'
+        ? `${c.id}: ${c.nombre} | PAGO UNICO S/${c.monto} | soporte ${c.soporte_estado} hasta ${c.soporte_hasta || 'sin compra'} | ${c.activo ? 'activo' : 'inactivo'}`
+        : `${c.id}: ${c.nombre} | ${c.periodo} | cuota S/${c.monto}/mes | ${c.activo ? 'activo' : 'inactivo'} | debe S/${c.deuda} (${c.meses_debe}m) | ${c.deuda > 0 ? 'periodos pendientes' : 'proximo pago'} ${c.fecha_vencimiento_label}`)
       .join('\n');
 
     // Totales YA calculados por el codigo (para que el asistente NO sume a mano
     // y de cifras erroneas en consultas de totales).
     const activos = clientes.filter((c) => c.activo);
     const totDeuda = Number(activos.reduce((s, c) => s + Number(c.deuda), 0).toFixed(2));
-    const totIngreso = Number(activos.reduce((s, c) => s + Number(c.monto), 0).toFixed(2));
+    const totIngreso = Number(activos.filter((c) => c.modalidad !== 'PAGO_UNICO').reduce((s, c) => s + Number(c.monto), 0).toFixed(2));
     const morosos = activos.filter((c) => c.meses_debe >= 1).length;
     const criticos = activos.filter((c) => c.estado === 3).length;
     const { rows: cobRows } = await query(

@@ -16,7 +16,7 @@ ingresosRouter.get('/:anio', async (req, res, next) => {
     const [{ rows }, { rows: altas }, { rows: activos }] = await Promise.all([
       query(
         `SELECT p.id, p.cliente_id, c.nombre, p.fecha, p.meses,
-                p.monto_total, p.medio, p.comprobante,
+                p.monto_total, p.medio, p.comprobante, p.concepto,
                 EXTRACT(MONTH FROM p.fecha)::int AS mes
          FROM pagos p
          JOIN clientes c ON c.id = p.cliente_id
@@ -66,6 +66,7 @@ ingresosRouter.get('/:anio', async (req, res, next) => {
         monto_total: monto,
         medio: p.medio,
         comprobante: p.comprobante,
+        concepto: p.concepto,
       });
     }
     meses.forEach((m) => { m.total = Number(m.total.toFixed(2)); });

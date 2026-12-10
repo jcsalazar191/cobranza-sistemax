@@ -21,17 +21,18 @@ importRouter.post('/', async (req, res, next) => {
 
     for (const c of clientes) {
       await client.query(
-        `INSERT INTO clientes (id, nombre, whatsapp, monto, dia_cobro, pagado_hasta, activo, periodo, notas, creado_en)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9, COALESCE($10, now()))`,
+        `INSERT INTO clientes (id, nombre, whatsapp, monto, dia_cobro, pagado_hasta, activo, periodo, notas, creado_en, modalidad, precio_soporte, soporte_hasta)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9, COALESCE($10, now()),$11,$12,$13)`,
         [c.id, c.nombre, c.whatsapp, c.monto, c.dia_cobro, c.pagado_hasta,
-          c.activo ?? true, c.periodo ?? 'MENSUAL', c.notas ?? null, c.creado_en ?? null],
+          c.activo ?? true, c.periodo ?? 'MENSUAL', c.notas ?? null, c.creado_en ?? null,
+          c.modalidad ?? 'RECURRENTE', c.precio_soporte ?? 250, c.soporte_hasta ?? null],
       );
     }
     for (const p of pagos) {
       await client.query(
-        `INSERT INTO pagos (id, cliente_id, fecha, meses, monto_total, medio, comprobante, creado_en)
-         VALUES ($1,$2,$3,$4,$5,$6,$7, COALESCE($8, now()))`,
-        [p.id, p.cliente_id, p.fecha, p.meses, p.monto_total, p.medio, p.comprobante ?? null, p.creado_en ?? null],
+        `INSERT INTO pagos (id, cliente_id, fecha, meses, monto_total, medio, comprobante, creado_en, concepto)
+         VALUES ($1,$2,$3,$4,$5,$6,$7, COALESCE($8, now()),$9)`,
+        [p.id, p.cliente_id, p.fecha, p.meses, p.monto_total, p.medio, p.comprobante ?? null, p.creado_en ?? null, p.concepto ?? 'CUOTA'],
       );
     }
     for (const r of recordatorios) {

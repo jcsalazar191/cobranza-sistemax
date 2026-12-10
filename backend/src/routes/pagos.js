@@ -3,6 +3,28 @@ import { pool } from '../db.js';
 import { enriquecerCliente, recalcularCoberturaPagos, inferirMesesPago } from '../logic.js';
 import { reqInt, reqEnum, optStr, reqNum, reqFecha } from '../validate.js';
 
+function sumarAnio(fecha) {
+  const [y, m, d] = String(fecha).slice(0, 10).split('-').map(Number);
+  const last = new Date(Date.UTC(y + 1, m, 0)).getUTCDate();
+  return `${y + 1}-${String(m).padStart(2, '0')}-${String(Math.min(d, last)).padStart(2, '0')}`;
+}
+
+async function recalcularSoporte(client, clienteId) {
+  const { rows } = await client.query(
+    `SELECT fecha, concepto FROM pagos WHERE cliente_id=$1
+     AND concepto IN ('PAGO_UNICO','RENOVACION_SOPORTE') ORDER BY fecha, id`,
+    [clienteId],
+  );
+  let hasta = null;
+  for (const p of rows) {
+    const fecha = String(p.fecha).slice(0, 10);
+    if (p.concepto === 'PAGO_UNICO' && !hasta) hasta = sumarAnio(fecha);
+    else if (p.concepto === 'RENOVACION_SOPORTE' && hasta) hasta = sumarAnio(hasta > fecha ? hasta : fecha);
+  }
+  await client.query('UPDATE clientes SET soporte_hasta=$1 WHERE id=$2', [hasta, clienteId]);
+  return hasta;
+}
+
 export const pagosRouter = Router();
 
 pagosRouter.param('id', (req, res, next, val) => {
@@ -24,6 +46,8 @@ pagosRouter.post('/', async (req, res, next) => {
       ? reqFecha(req.body, 'fecha')
       : null;
     const monto_total = reqNum(req.body, 'monto_total', { min: 0.01, max: 1e7 });
+    const conceptoSolicitado = req.body.concepto === undefined ? null
+      : reqEnum(req.body, 'concepto', ['CUOTA', 'PAGO_UNICO', 'RENOVACION_SOPORTE']);
     const mesesSolicitados = req.body.meses === undefined
       ? null
       : reqInt(req.body, 'meses', { min: 0, max: 120 });
@@ -36,6 +60,23 @@ pagosRouter.post('/', async (req, res, next) => {
       return res.status(404).json({ error: 'Cliente no encontrado.' });
     }
     const cli = rows[0];
+    const modalidad = cli.modalidad || 'RECURRENTE';
+    const concepto = conceptoSolicitado || (modalidad === 'PAGO_UNICO' ? (cli.soporte_hasta ? 'RENOVACION_SOPORTE' : 'PAGO_UNICO') : 'CUOTA');
+    if ((modalidad === 'PAGO_UNICO' && concepto === 'CUOTA') || (modalidad !== 'PAGO_UNICO' && concepto !== 'CUOTA')) {
+      await client.query('ROLLBACK');
+      return res.status(400).json({ error: 'El concepto del pago no coincide con la modalidad del cliente.' });
+    }
+    if (modalidad === 'PAGO_UNICO' && concepto === 'RENOVACION_SOPORTE' && !cli.soporte_hasta) {
+      await client.query('ROLLBACK');
+      return res.status(400).json({ error: 'Registra primero el pago único para iniciar el soporte.' });
+    }
+    if (modalidad === 'PAGO_UNICO' && concepto === 'PAGO_UNICO') {
+      const { rows: yaComprado } = await client.query("SELECT 1 FROM pagos WHERE cliente_id=$1 AND concepto='PAGO_UNICO' LIMIT 1", [cliente_id]);
+      if (yaComprado.length) {
+        await client.query('ROLLBACK');
+        return res.status(409).json({ error: 'El pago único ya está registrado; usa Renovar soporte.' });
+      }
+    }
     const monto = Number(cli.monto);
     const base = cli.cobertura_base || cli.pagado_hasta;
 
@@ -45,14 +86,27 @@ pagosRouter.post('/', async (req, res, next) => {
     const { rows: pagosPrevios } = await client.query(
       'SELECT meses, monto_total FROM pagos WHERE cliente_id = $1 ORDER BY id', [cliente_id],
     );
-    const coberturaActual = recalcularCoberturaPagos(base, pagosPrevios, tarifas, monto, cli.periodo).pagado_hasta;
-    const pagoMeses = mesesSolicitados ?? inferirMesesPago(coberturaActual, monto_total, tarifas, monto, cli.periodo);
+    const coberturaActual = modalidad === 'RECURRENTE'
+      ? recalcularCoberturaPagos(base, pagosPrevios, tarifas, monto, cli.periodo).pagado_hasta
+      : null;
+    const pagoMeses = modalidad === 'PAGO_UNICO' ? 0
+      : (mesesSolicitados ?? inferirMesesPago(coberturaActual, monto_total, tarifas, monto, cli.periodo));
 
     const { rows: pagoRows } = await client.query(
-      `INSERT INTO pagos (cliente_id, fecha, meses, monto_total, medio, comprobante)
-       VALUES ($1, COALESCE($2::date, CURRENT_DATE), $3, $4, $5, $6) RETURNING *`,
-      [cliente_id, fecha, pagoMeses, monto_total, medio, comprobante],
+      `INSERT INTO pagos (cliente_id, fecha, meses, monto_total, medio, comprobante, concepto)
+       VALUES ($1, COALESCE($2::date, CURRENT_DATE), $3, $4, $5, $6, $7) RETURNING *`,
+      [cliente_id, fecha, pagoMeses, monto_total, medio, comprobante, concepto],
     );
+
+    if (modalidad === 'PAGO_UNICO') {
+      await recalcularSoporte(client, cliente_id);
+      if (concepto === 'PAGO_UNICO') {
+        await client.query('UPDATE clientes SET monto=$1 WHERE id=$2', [monto_total, cliente_id]);
+      }
+      const { rows: actualizados } = await client.query('SELECT * FROM clientes WHERE id=$1', [cliente_id]);
+      await client.query('COMMIT');
+      return res.status(201).json({ pago: pagoRows[0], cliente: enriquecerCliente(actualizados[0]) });
+    }
 
     const { rows: pagos } = await client.query(
       'SELECT meses, monto_total FROM pagos WHERE cliente_id = $1 ORDER BY id', [cliente_id],
@@ -92,6 +146,11 @@ pagosRouter.delete('/:id', async (req, res, next) => {
 
     if (cliRows.length > 0) {
       const cli = cliRows[0];
+      if (cli.modalidad === 'PAGO_UNICO') {
+        await recalcularSoporte(client, cli.id);
+        await client.query('COMMIT');
+        return res.status(204).end();
+      }
       const base = cli.cobertura_base || cli.pagado_hasta;
       const { rows: tarifas } = await client.query(
         "SELECT monto, periodo, to_char(desde, 'YYYY-MM-DD') AS desde FROM tarifas WHERE cliente_id = $1 ORDER BY desde, id", [pago.cliente_id],

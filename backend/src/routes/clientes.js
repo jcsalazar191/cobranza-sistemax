@@ -46,8 +46,7 @@ clientesRouter.get('/resumen', async (req, res, next) => {
     const morosos = activos.filter((c) => c.meses_debe >= 1).length;
     const criticos = activos.filter((c) => c.estado === 3).length;
     // Por vencer: al dia pero solo cubiertos hasta el mes en curso (vence pronto).
-    const por_vencer = activos.filter((c) => c.deuda === 0 && c.meses_cobertura === 0).length;
-    const ingreso_mensual = activos.reduce((s, c) => s + c.monto, 0);
+    const por_vencer = activos.filter((c) => c.modalidad !== 'PAGO_UNICO' && c.deuda === 0 && c.meses_cobertura === 0).length;
 
     // Cobrado REAL del mes calendario actual (desde pagos).
     const { rows: cob } = await query(
@@ -61,7 +60,7 @@ clientesRouter.get('/resumen', async (req, res, next) => {
       morosos,
       criticos,
       por_vencer,
-      ingreso_mensual: Number(ingreso_mensual.toFixed(2)), // esperado (suma mensualidades)
+      ingreso_mensual: Number(activos.filter((c) => c.modalidad !== 'PAGO_UNICO').reduce((s, c) => s + c.monto, 0).toFixed(2)), // esperado, solo clientes recurrentes
       cobrado_mes_actual: Number(cob[0].total.toFixed(2)),
       pagos_mes_actual: cob[0].n,
       total_activos: activos.length,
@@ -92,6 +91,8 @@ function parseClienteBody(body) {
     pagado_hasta: aISODia1(reqFecha(body, 'pagado_hasta')),
     activo: reqBool(body, 'activo', true),
     periodo: optEnum(body, 'periodo', PERIODOS, 'MENSUAL'),
+    modalidad: optEnum(body, 'modalidad', ['RECURRENTE', 'PAGO_UNICO'], 'RECURRENTE'),
+    precio_soporte: reqNum({ precio_soporte: body.precio_soporte ?? 250 }, 'precio_soporte', { min: 0, max: 1e7 }),
     notas: optStr(body, 'notas', { max: 2000 }),
     cobro_vencido: reqBool(body, 'cobro_vencido', false), // paga al final del periodo
   };
@@ -106,19 +107,22 @@ clientesRouter.post('/', async (req, res, next) => {
   const client = await pool.connect();
   try {
     const c = parseClienteBody(req.body);
+    if (c.modalidad === 'PAGO_UNICO') c.periodo = 'MENSUAL';
     await client.query('BEGIN');
     const { rows } = await client.query(
-      `INSERT INTO clientes (nombre, whatsapp, monto, dia_cobro, pagado_hasta, cobertura_base, saldo, activo, periodo, notas, cobro_vencido)
-       VALUES ($1,$2,$3,$4,$5,$5,0,$6,$7,$8,$9) RETURNING *`,
-      [c.nombre, c.whatsapp, c.monto, c.dia_cobro, c.pagado_hasta, c.activo, c.periodo, c.notas, c.cobro_vencido],
+      `INSERT INTO clientes (nombre, whatsapp, monto, dia_cobro, pagado_hasta, cobertura_base, saldo, activo, periodo, notas, cobro_vencido, modalidad, precio_soporte)
+       VALUES ($1,$2,$3,$4,$5,$5,0,$6,$7,$8,$9,$10,$11) RETURNING *`,
+      [c.nombre, c.whatsapp, c.monto, c.dia_cobro, c.pagado_hasta, c.activo, c.periodo, c.notas, c.cobro_vencido, c.modalidad, c.precio_soporte],
     );
     const nuevo = rows[0];
-    await client.query(
-      'INSERT INTO tarifas (cliente_id, monto, periodo, desde) VALUES ($1,$2,$3,$4)',
-      [nuevo.id, nuevo.monto, nuevo.periodo, TARIFA_BASE_DESDE],
-    );
+    if (c.modalidad === 'RECURRENTE') {
+      await client.query(
+        'INSERT INTO tarifas (cliente_id, monto, periodo, desde) VALUES ($1,$2,$3,$4)',
+        [nuevo.id, nuevo.monto, nuevo.periodo, TARIFA_BASE_DESDE],
+      );
+    }
     await client.query('COMMIT');
-    const tarifas = [{ monto: nuevo.monto, periodo: nuevo.periodo, desde: TARIFA_BASE_DESDE }];
+    const tarifas = c.modalidad === 'RECURRENTE' ? [{ monto: nuevo.monto, periodo: nuevo.periodo, desde: TARIFA_BASE_DESDE }] : [];
     res.status(201).json(enriquecerCliente({ ...nuevo, tarifas }));
   } catch (err) {
     await client.query('ROLLBACK').catch(() => {});
@@ -144,13 +148,27 @@ clientesRouter.put('/:id', async (req, res, next) => {
       : null;
     await client.query('BEGIN');
     const { rows: cur } = await client.query(
-      'SELECT monto, periodo, pagado_hasta, cobertura_base FROM clientes WHERE id = $1 FOR UPDATE', [req.params.id],
+      'SELECT monto, periodo, modalidad, pagado_hasta, cobertura_base FROM clientes WHERE id = $1 FOR UPDATE', [req.params.id],
     );
     if (cur.length === 0) {
       await client.query('ROLLBACK');
       return res.status(404).json({ error: 'Cliente no encontrado.' });
     }
     const prev = cur[0];
+    if ((prev.modalidad || 'RECURRENTE') !== c.modalidad) {
+      await client.query('ROLLBACK');
+      return res.status(400).json({ error: 'La modalidad de pago no se puede cambiar después de crear el cliente.' });
+    }
+    if (c.modalidad === 'PAGO_UNICO') {
+      const { rows } = await client.query(
+        `UPDATE clientes SET nombre=$1, whatsapp=$2, monto=$3, modalidad=$4,
+                precio_soporte=$5, activo=$6, notas=$7
+         WHERE id=$8 RETURNING *`,
+        [c.nombre, c.whatsapp, c.monto, c.modalidad, c.precio_soporte, c.activo, c.notas, req.params.id],
+      );
+      await client.query(req.query.dry ? 'ROLLBACK' : 'COMMIT');
+      return res.json(enriquecerCliente({ ...rows[0], tarifas: [] }));
+    }
     const { rows: pagos } = await client.query(
       'SELECT meses, monto_total FROM pagos WHERE cliente_id = $1 ORDER BY id', [req.params.id],
     );
@@ -183,9 +201,9 @@ clientesRouter.put('/:id', async (req, res, next) => {
     }
     const { rows } = await client.query(
       `UPDATE clientes SET nombre=$1, whatsapp=$2, monto=$3, dia_cobro=$4,
-              pagado_hasta=$5, cobertura_base=$6, saldo=$7, activo=$8, periodo=$9, notas=$10, cobro_vencido=$11, dinero_aplicado=0
-       WHERE id=$12 RETURNING *`,
-      [c.nombre, c.whatsapp, c.monto, c.dia_cobro, pagado_hasta, cobertura_base, saldo, c.activo, c.periodo, c.notas, c.cobro_vencido, req.params.id],
+              pagado_hasta=$5, cobertura_base=$6, saldo=$7, activo=$8, periodo=$9, notas=$10, cobro_vencido=$11, modalidad=$12, precio_soporte=$13, dinero_aplicado=0
+       WHERE id=$14 RETURNING *`,
+      [c.nombre, c.whatsapp, c.monto, c.dia_cobro, pagado_hasta, cobertura_base, saldo, c.activo, c.periodo, c.notas, c.cobro_vencido, c.modalidad, c.precio_soporte, req.params.id],
     );
     // ?dry=1 = simulacion: devuelve el resultado (deuda, cobertura) sin guardar nada.
     await client.query(req.query.dry ? 'ROLLBACK' : 'COMMIT');

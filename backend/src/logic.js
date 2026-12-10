@@ -252,6 +252,27 @@ function deudaPorFechas(pagadoHasta, debe, tarifas, fallbackMonto, fallbackPerio
 
 // Enriquece una fila de cliente con deuda/estado calculados.
 export function enriquecerCliente(c, hoy = new Date()) {
+  if (c.modalidad === 'PAGO_UNICO') {
+    const soporteHasta = c.soporte_hasta ? String(c.soporte_hasta).slice(0, 10) : null;
+    const hoyIso = `${hoy.getFullYear()}-${String(hoy.getMonth() + 1).padStart(2, '0')}-${String(hoy.getDate()).padStart(2, '0')}`;
+    const soporteActivo = Boolean(soporteHasta && soporteHasta >= hoyIso);
+    return {
+      ...c,
+      monto: Number(c.monto),
+      precio_soporte: Number(c.precio_soporte ?? 250),
+      saldo: 0,
+      deuda: 0,
+      deuda_bruta: 0,
+      meses_debe: 0,
+      meses_a_pagar: 0,
+      meses_cobertura: 0,
+      estado: 0,
+      soporte_estado: soporteActivo ? 'VIGENTE' : (soporteHasta ? 'VENCIDO' : 'SIN_COMPRA'),
+      fecha_vencimiento: soporteHasta,
+      fecha_vencimiento_label: soporteHasta || 'sin compra registrada',
+      pagado_hasta_label: soporteHasta || 'sin compra registrada',
+    };
+  }
   const debe = mesesDebe(c.pagado_hasta, hoy, Number(c.dia_cobro) || 1, Boolean(c.cobro_vencido));
   const monto = Number(c.monto);
   const tarifas = Array.isArray(c.tarifas) ? c.tarifas : [];

@@ -194,7 +194,7 @@ export default function IngresosView() {
                     <div className="min-w-0">
                       <p className="text-slate-200 truncate">{p.nombre}</p>
                       <p className="text-xs text-slate-500">
-                        {String(p.fecha).slice(0, 10)} · {p.meses === 0 ? 'abono' : `${p.meses} mes(es)`} · {p.medio}
+                        {String(p.fecha).slice(0, 10)} · {p.concepto === 'PAGO_UNICO' ? 'pago único' : p.concepto === 'RENOVACION_SOPORTE' ? 'renovación soporte' : p.meses === 0 ? 'abono' : `${p.meses} mes(es)`} · {p.medio}
                         {p.comprobante ? ` · ${p.comprobante}` : ''}
                       </p>
                     </div>
