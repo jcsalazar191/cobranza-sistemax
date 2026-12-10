@@ -76,7 +76,7 @@ export default function ClienteCard({ cliente, onAbrir, onPago, onRecordar, plan
           {pagoUnico ? (
             <span className={cliente.soporte_estado === 'VIGENTE' ? 'text-sky-300' : 'text-amber-300'}>
               {cliente.soporte_estado === 'VIGENTE'
-                ? `Soporte hasta ${fechaLegible(cliente.soporte_hasta)} · renovación ${soles(cliente.precio_soporte)}/año`
+                ? `1 año de soporte incluido hasta ${fechaLegible(cliente.soporte_hasta)} · después, renovación opcional ${soles(cliente.precio_soporte)}/año`
                 : cliente.soporte_estado === 'VENCIDO' ? `Soporte venció ${fechaLegible(cliente.soporte_hasta)}` : 'Pago único pendiente de registrar'}
             </span>
           ) : (
@@ -99,10 +99,11 @@ export default function ClienteCard({ cliente, onAbrir, onPago, onRecordar, plan
       <div className={`mt-3 grid gap-2 ${mostrarRecordar ? 'grid-cols-2' : 'grid-cols-1'}`} onClick={(e) => e.stopPropagation()}>
         <button
           type="button"
+          disabled={pagoUnico && cliente.soporte_estado === 'VIGENTE'}
           onClick={() => onPago(cliente)}
-          className="h-11 inline-flex items-center justify-center gap-1.5 rounded-xl bg-emerald-500 text-slate-950 font-semibold text-sm hover:bg-emerald-400 transition-colors cursor-pointer"
+          className="h-11 inline-flex items-center justify-center gap-1.5 rounded-xl bg-emerald-500 text-slate-950 font-semibold text-sm hover:bg-emerald-400 transition-colors cursor-pointer disabled:bg-slate-800 disabled:text-slate-400 disabled:cursor-not-allowed"
         >
-          <IconCheck width={18} height={18} /> {pagoUnico ? (cliente.soporte_hasta ? 'Renovar soporte' : 'Registrar compra') : 'Registre pago'}
+          <IconCheck width={18} height={18} /> {pagoUnico ? (cliente.soporte_estado === 'VIGENTE' ? 'Soporte incluido' : cliente.soporte_hasta ? 'Renovar soporte' : 'Registrar compra') : 'Registre pago'}
         </button>
         {mostrarRecordar && (link ? (
           <a

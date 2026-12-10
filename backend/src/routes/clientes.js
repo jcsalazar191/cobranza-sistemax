@@ -5,7 +5,7 @@ import {
 } from '../logic.js';
 import { tarifasDe, tarifasMap } from '../tarifas.js';
 import {
-  reqStr, optStr, reqWhatsapp, reqNum, reqInt, reqFecha, reqBool, optEnum, ValidationError,
+  reqStr, optStr, reqWhatsapp, reqNum, reqInt, reqFecha, reqBool, reqEnum, optEnum, ValidationError,
 } from '../validate.js';
 
 const PERIODOS = ['MENSUAL', 'TRIMESTRAL', 'SEMESTRAL', 'ANUAL'];
@@ -108,6 +108,14 @@ clientesRouter.post('/', async (req, res, next) => {
   try {
     const c = parseClienteBody(req.body);
     if (c.modalidad === 'PAGO_UNICO') c.periodo = 'MENSUAL';
+    const pagoInicial = req.body.pago_inicial ?? null;
+    if (pagoInicial && c.modalidad !== 'PAGO_UNICO') {
+      throw new ValidationError('El pago inicial integrado solo aplica a clientes de pago único.');
+    }
+    const pagoInicialData = pagoInicial ? {
+      monto_total: reqNum(pagoInicial, 'monto_total', { min: 0.01, max: 1e7 }),
+      medio: reqEnum(pagoInicial, 'medio', ['EFECTIVO', 'BCP', 'BN', 'YAPE']),
+    } : null;
     await client.query('BEGIN');
     const { rows } = await client.query(
       `INSERT INTO clientes (nombre, whatsapp, monto, dia_cobro, pagado_hasta, cobertura_base, saldo, activo, periodo, notas, cobro_vencido, modalidad, precio_soporte)
@@ -120,6 +128,25 @@ clientesRouter.post('/', async (req, res, next) => {
         'INSERT INTO tarifas (cliente_id, monto, periodo, desde) VALUES ($1,$2,$3,$4)',
         [nuevo.id, nuevo.monto, nuevo.periodo, TARIFA_BASE_DESDE],
       );
+    }
+    if (pagoInicialData) {
+      await client.query(
+        `INSERT INTO pagos (cliente_id, fecha, meses, monto_total, medio, concepto)
+         VALUES ($1, CURRENT_DATE, 0, $2, $3, 'PAGO_UNICO')`,
+        [nuevo.id, pagoInicialData.monto_total, pagoInicialData.medio],
+      );
+      await client.query(
+        `UPDATE clientes SET monto=$1,
+          soporte_hasta=(CURRENT_DATE + INTERVAL '1 year')::date
+         WHERE id=$2`,
+        [pagoInicialData.monto_total, nuevo.id],
+      );
+      nuevo.monto = pagoInicialData.monto_total;
+      const { rows: soporteRows } = await client.query(
+        "SELECT to_char(soporte_hasta, 'YYYY-MM-DD') AS soporte_hasta FROM clientes WHERE id=$1",
+        [nuevo.id],
+      );
+      nuevo.soporte_hasta = soporteRows[0].soporte_hasta;
     }
     await client.query('COMMIT');
     const tarifas = c.modalidad === 'RECURRENTE' ? [{ monto: nuevo.monto, periodo: nuevo.periodo, desde: TARIFA_BASE_DESDE }] : [];

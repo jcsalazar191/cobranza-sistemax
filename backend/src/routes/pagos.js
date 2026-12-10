@@ -70,6 +70,15 @@ pagosRouter.post('/', async (req, res, next) => {
       await client.query('ROLLBACK');
       return res.status(400).json({ error: 'Registra primero el pago único para iniciar el soporte.' });
     }
+    if (modalidad === 'PAGO_UNICO' && concepto === 'RENOVACION_SOPORTE') {
+      const { rows: vigenciaRows } = await client.query(
+        'SELECT soporte_hasta > CURRENT_DATE AS vigente FROM clientes WHERE id=$1', [cliente_id],
+      );
+      if (vigenciaRows[0].vigente) {
+        await client.query('ROLLBACK');
+        return res.status(409).json({ error: 'El soporte está incluido y vigente. La renovación opcional estará disponible cuando venza.' });
+      }
+    }
     if (modalidad === 'PAGO_UNICO' && concepto === 'PAGO_UNICO') {
       const { rows: yaComprado } = await client.query("SELECT 1 FROM pagos WHERE cliente_id=$1 AND concepto='PAGO_UNICO' LIMIT 1", [cliente_id]);
       if (yaComprado.length) {

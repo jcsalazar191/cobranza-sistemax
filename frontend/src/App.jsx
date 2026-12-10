@@ -168,8 +168,9 @@ export default function App() {
   async function guardarCliente(data, id, pagoInicial) {
     if (id) await api.editarCliente(id, data);
     else {
-      const c = await api.crearCliente(data);
-      if (pagoInicial && c?.id) await api.registrarPago({ cliente_id: c.id, ...pagoInicial });
+      const pagoUnicoInicial = pagoInicial && data.modalidad === 'PAGO_UNICO';
+      const c = await api.crearCliente(pagoUnicoInicial ? { ...data, pago_inicial: pagoInicial } : data);
+      if (pagoInicial && !pagoUnicoInicial && c?.id) await api.registrarPago({ cliente_id: c.id, ...pagoInicial });
     }
     setFormCliente(undefined);
     await cargar();
@@ -216,7 +217,7 @@ export default function App() {
 
   // Anular un pago: revierte pagado_hasta y refresca el detalle del cliente abierto.
   async function anularPago(cliente, pago) {
-    const descripcion = pago.concepto === 'PAGO_UNICO' ? 'el pago único y el año de soporte'
+    const descripcion = pago.concepto === 'PAGO_UNICO' ? 'la compra (incluye un año de soporte sin costo adicional)'
       : pago.concepto === 'RENOVACION_SOPORTE' ? 'la renovación y su año de soporte'
         : `el pago de ${pago.meses} mes(es) y retroceder "pagado hasta"`;
     if (!confirm(`Anular ${descripcion}?`)) return;

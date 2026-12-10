@@ -203,7 +203,7 @@ export default function ClienteFormModal({ cliente, diaCobroDefault, onClose, on
             <label htmlFor="precio_soporte" className={labelCls}>Renovación anual de soporte (S/)</label>
             <input id="precio_soporte" type="number" min="0" step="0.01" required
               value={form.precio_soporte} onChange={set('precio_soporte')} className={`${inputCls} tabular`} />
-            <p className="mt-1 text-xs text-slate-500">Incluye un año de soporte desde la compra. Renovar es opcional y no genera deuda automática.</p>
+            <p className="mt-1 text-xs text-slate-500">La compra incluye un año de soporte sin costo adicional. Al vencer, puedes renovar por este precio anual; es opcional.</p>
             {editando && cliente.soporte_hasta && (
               <p className="mt-2 text-xs text-sky-300">Soporte {cliente.soporte_estado === 'VIGENTE' ? 'vigente' : 'vencido'} hasta {cliente.soporte_hasta}.</p>
             )}
@@ -244,7 +244,7 @@ export default function ClienteFormModal({ cliente, diaCobroDefault, onClose, on
             <div className="flex items-center justify-between">
               <div>
                 <p className="text-sm font-medium text-emerald-100">{form.modalidad === 'PAGO_UNICO' ? 'Ya pagó la compra' : 'Ya pagó al registrarse'}</p>
-                <p className="text-xs text-emerald-200/70">{form.modalidad === 'PAGO_UNICO' ? 'Registra el pago único e inicia un año de soporte.' : 'Registra el pago y lo deja al día este mes.'}</p>
+                <p className="text-xs text-emerald-200/70">{form.modalidad === 'PAGO_UNICO' ? 'Registra solo el pago de la compra. Incluye un año de soporte sin cobro aparte.' : 'Registra el pago y lo deja al día este mes.'}</p>
               </div>
               <button
                 type="button" role="switch" aria-checked={yaPago} aria-label="Ya pagó al registrarse"

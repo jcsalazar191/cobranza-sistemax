@@ -83,7 +83,7 @@ export default function PagoModal({ cliente, onClose, onGuardar, inicial = {} })
         {pagoUnico ? (
           <div className="rounded-xl bg-sky-500/10 border border-sky-500/30 px-4 py-3">
             <p className="text-sm font-medium text-sky-100">{tituloPago}</p>
-            <p className="mt-1 text-xs text-sky-200/80">{esCompra ? 'Al registrar este pago comienza un año de soporte.' : `Se añadirá un año al soporte. Precio sugerido: ${soles(cliente.precio_soporte || 250)}.`}</p>
+            <p className="mt-1 text-xs text-sky-200/80">{esCompra ? 'Este monto corresponde a la compra e incluye un año de soporte sin cobro adicional.' : `El soporte ya venció. Puedes renovarlo por un año; precio sugerido: ${soles(cliente.precio_soporte || 250)}.`}</p>
           </div>
         ) : <div className="flex items-center justify-between rounded-xl bg-slate-800/60 border border-slate-700/60 px-4 py-3">
           <div>
