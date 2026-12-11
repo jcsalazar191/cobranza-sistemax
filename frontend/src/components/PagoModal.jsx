@@ -6,9 +6,11 @@ import { soles, MEDIOS, MESES_OPCIONES, periodoMeta, montoSugerido, mesesCobrado
 //   { meses, medio, fecha, comprobante, montoTotal, abono }
 export default function PagoModal({ cliente, onClose, onGuardar, inicial = {} }) {
   const pagoUnico = cliente.modalidad === 'PAGO_UNICO';
-  const esCompra = pagoUnico && !cliente.soporte_hasta;
-  const tituloPago = esCompra ? 'Pago único' : pagoUnico ? 'Renovación anual de soporte' : 'Pago';
-  const montoDefault = pagoUnico ? (esCompra ? Number(cliente.monto) : Number(cliente.precio_soporte || 250)) : Number(cliente.monto);
+  const compraSaldo = Math.max(0, Number(cliente.compra_saldo ?? (Number(cliente.monto) - Number(cliente.compra_pagado || 0))));
+  const compraPagado = Number(cliente.compra_pagado || 0);
+  const esCompra = pagoUnico && compraSaldo > 0;
+  const tituloPago = esCompra ? (compraPagado > 0 ? 'Abono a compra' : 'Pago de compra') : pagoUnico ? 'Renovación anual de soporte' : 'Pago';
+  const montoDefault = pagoUnico ? (esCompra ? compraSaldo : Number(cliente.precio_soporte || 250)) : Number(cliente.monto);
   const [meses, setMeses] = useState(inicial.meses ?? periodoMeta(cliente.periodo).meses);
   const [medio, setMedio] = useState(inicial.medio ?? 'EFECTIVO');
   const [fecha, setFecha] = useState(inicial.fecha ?? (() => {
@@ -83,7 +85,9 @@ export default function PagoModal({ cliente, onClose, onGuardar, inicial = {} })
         {pagoUnico ? (
           <div className="rounded-xl bg-sky-500/10 border border-sky-500/30 px-4 py-3">
             <p className="text-sm font-medium text-sky-100">{tituloPago}</p>
-            <p className="mt-1 text-xs text-sky-200/80">{esCompra ? 'Este monto corresponde a la compra e incluye un año de soporte sin cobro adicional.' : `El soporte ya venció. Puedes renovarlo por un año; precio sugerido: ${soles(cliente.precio_soporte || 250)}.`}</p>
+            <p className="mt-1 text-xs text-sky-200/80">{esCompra
+              ? `Precio ${soles(cliente.monto)} · abonado ${soles(compraPagado)} · saldo ${soles(compraSaldo)}. El año de soporte incluido comienza al completar el pago.`
+              : `La compra está completa. El soporte venció y puedes renovarlo por un año; precio sugerido: ${soles(cliente.precio_soporte || 250)}.`}</p>
           </div>
         ) : <div className="flex items-center justify-between rounded-xl bg-slate-800/60 border border-slate-700/60 px-4 py-3">
           <div>
@@ -174,14 +178,15 @@ export default function PagoModal({ cliente, onClose, onGuardar, inicial = {} })
 
         <div>
           <label htmlFor="monto_total" className="block text-sm font-medium text-slate-300 mb-2">
-            {pagoUnico ? `${tituloPago} (S/)` : abono ? 'Monto del abono (S/)' : 'Total a registrar (S/)'}
+            {pagoUnico ? `${esCompra ? 'Monto a abonar' : tituloPago} (S/)` : abono ? 'Monto del abono (S/)' : 'Total a registrar (S/)'}
           </label>
           <div className="relative">
             <span className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-500 tabular">S/</span>
             <input
               id="monto_total"
               type="number"
-              min="0"
+              min="0.01"
+              max={esCompra ? compraSaldo : undefined}
               step="0.01"
               value={montoTotal}
               onChange={(e) => { setMontoEditado(true); setMontoTotal(e.target.value); }}
@@ -190,7 +195,7 @@ export default function PagoModal({ cliente, onClose, onGuardar, inicial = {} })
           </div>
           <p className="mt-1 text-xs text-slate-500">
             {pagoUnico
-              ? (esCompra ? 'Importe editable del pago de compra. El soporte incluido se calcula desde la fecha del pago.' : 'Importe editable; al registrarlo, el soporte se extenderá por un año.')
+              ? (esCompra ? `No puedes abonar más que el saldo de ${soles(compraSaldo)}. El soporte empieza cuando la compra quede pagada.` : 'Al registrar la renovación, el soporte se extenderá por un año.')
               : abono
               ? 'Queda como abono; "pagado hasta" no cambia. El cliente sigue debiendo.'
               : `Sugerido ${soles(montoSugerido(meses, cliente.monto))} (${mesesCobrados(meses)} × ${soles(cliente.monto)}${descuento ? ` · ${descuento} mes${descuento > 1 ? 'es' : ''} gratis` : ''}). Cubre ${meses} mes${meses > 1 ? 'es' : ''}.`}

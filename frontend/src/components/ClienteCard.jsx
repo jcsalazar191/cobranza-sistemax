@@ -24,7 +24,7 @@ export default function ClienteCard({ cliente, onAbrir, onPago, onRecordar, plan
       ? (fuerte ? 'bg-red-500/15 text-red-300' : 'bg-orange-500/15 text-orange-300')
       : meta.chip;
   const badgeLabel = pagoUnico
-    ? (cliente.soporte_estado === 'VIGENTE' ? 'SOPORTE VIGENTE' : cliente.soporte_estado === 'VENCIDO' ? 'SOPORTE VENCIDO' : 'SIN COMPRA')
+    ? (cliente.soporte_estado === 'VIGENTE' ? 'SOPORTE VIGENTE' : cliente.soporte_estado === 'PAGO_PARCIAL' ? 'COMPRA PARCIAL' : cliente.soporte_estado === 'VENCIDO' ? 'SOPORTE VENCIDO' : 'COMPRA PENDIENTE')
     : porVencer
     ? 'POR VENCER'
     : periodoDebt
@@ -77,7 +77,9 @@ export default function ClienteCard({ cliente, onAbrir, onPago, onRecordar, plan
             <span className={cliente.soporte_estado === 'VIGENTE' ? 'text-sky-300' : 'text-amber-300'}>
               {cliente.soporte_estado === 'VIGENTE'
                 ? `1 año de soporte incluido hasta ${fechaLegible(cliente.soporte_hasta)} · después, renovación opcional ${soles(cliente.precio_soporte)}/año`
-                : cliente.soporte_estado === 'VENCIDO' ? `Soporte venció ${fechaLegible(cliente.soporte_hasta)}` : 'Pago único pendiente de registrar'}
+                : cliente.soporte_estado === 'PAGO_PARCIAL'
+                  ? `Abonado ${soles(cliente.compra_pagado)} de ${soles(cliente.monto)} · saldo ${soles(cliente.compra_saldo)}; el soporte empieza al completar la compra`
+                  : cliente.soporte_estado === 'VENCIDO' ? `Soporte venció ${fechaLegible(cliente.soporte_hasta)}` : `Compra pendiente · ${soles(cliente.monto)}`}
             </span>
           ) : (
             <span className={Number(cliente.deuda) > 0 ? 'text-amber-300' : 'text-slate-400'}>{resumenEstadoPago(cliente)}</span>
@@ -103,7 +105,7 @@ export default function ClienteCard({ cliente, onAbrir, onPago, onRecordar, plan
           onClick={() => onPago(cliente)}
           className="h-11 inline-flex items-center justify-center gap-1.5 rounded-xl bg-emerald-500 text-slate-950 font-semibold text-sm hover:bg-emerald-400 transition-colors cursor-pointer disabled:bg-slate-800 disabled:text-slate-400 disabled:cursor-not-allowed"
         >
-          <IconCheck width={18} height={18} /> {pagoUnico ? (cliente.soporte_estado === 'VIGENTE' ? 'Soporte incluido' : cliente.soporte_hasta ? 'Renovar soporte' : 'Registrar compra') : 'Registre pago'}
+          <IconCheck width={18} height={18} /> {pagoUnico ? (cliente.soporte_estado === 'VIGENTE' ? 'Soporte incluido' : cliente.soporte_estado === 'PAGO_PARCIAL' ? 'Abonar compra' : cliente.soporte_estado === 'VENCIDO' ? 'Renovar soporte' : 'Registrar compra') : 'Registre pago'}
         </button>
         {mostrarRecordar && (link ? (
           <a

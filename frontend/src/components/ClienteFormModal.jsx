@@ -204,8 +204,11 @@ export default function ClienteFormModal({ cliente, diaCobroDefault, onClose, on
             <input id="precio_soporte" type="number" min="0" step="0.01" required
               value={form.precio_soporte} onChange={set('precio_soporte')} className={`${inputCls} tabular`} />
             <p className="mt-1 text-xs text-slate-500">La compra incluye un año de soporte sin costo adicional. Al vencer, puedes renovar por este precio anual; es opcional.</p>
-            {editando && cliente.soporte_hasta && (
+            {editando && cliente.soporte_hasta && cliente.compra_estado === 'COMPLETA' && (
               <p className="mt-2 text-xs text-sky-300">Soporte {cliente.soporte_estado === 'VIGENTE' ? 'vigente' : 'vencido'} hasta {cliente.soporte_hasta}.</p>
+            )}
+            {editando && cliente.compra_estado === 'PARCIAL' && (
+              <p className="mt-2 text-xs text-amber-300">Compra abonada {soles(cliente.compra_pagado)} de {soles(cliente.monto)}. Pendiente {soles(cliente.compra_saldo)}; el soporte empieza al completar el pago.</p>
             )}
           </div>
         )}
@@ -243,8 +246,8 @@ export default function ClienteFormModal({ cliente, diaCobroDefault, onClose, on
           <div className="rounded-xl bg-emerald-500/10 border border-emerald-500/30 px-4 py-3 space-y-3">
             <div className="flex items-center justify-between">
               <div>
-                <p className="text-sm font-medium text-emerald-100">{form.modalidad === 'PAGO_UNICO' ? 'Ya pagó la compra' : 'Ya pagó al registrarse'}</p>
-                <p className="text-xs text-emerald-200/70">{form.modalidad === 'PAGO_UNICO' ? 'Registra solo el pago de la compra. Incluye un año de soporte sin cobro aparte.' : 'Registra el pago y lo deja al día este mes.'}</p>
+                <p className="text-sm font-medium text-emerald-100">{form.modalidad === 'PAGO_UNICO' ? 'Registrar pago recibido' : 'Ya pagó al registrarse'}</p>
+                <p className="text-xs text-emerald-200/70">{form.modalidad === 'PAGO_UNICO' ? 'Puedes registrar un abono. El año de soporte incluido empieza cuando se complete el precio de compra.' : 'Registra el pago y lo deja al día este mes.'}</p>
               </div>
               <button
                 type="button" role="switch" aria-checked={yaPago} aria-label="Ya pagó al registrarse"
@@ -257,9 +260,9 @@ export default function ClienteFormModal({ cliente, diaCobroDefault, onClose, on
             {yaPago && (
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label htmlFor="pago_monto" className="block text-xs font-medium text-emerald-200 mb-1">{form.modalidad === 'PAGO_UNICO' ? 'Precio cobrado' : 'Monto pagado'}</label>
+                  <label htmlFor="pago_monto" className="block text-xs font-medium text-emerald-200 mb-1">{form.modalidad === 'PAGO_UNICO' ? 'Abono recibido' : 'Monto pagado'}</label>
                   <input
-                    id="pago_monto" type="number" min="0" step="0.01" value={pagoMonto}
+                    id="pago_monto" type="number" min="0" max={form.modalidad === 'PAGO_UNICO' ? form.monto : undefined} step="0.01" value={pagoMonto}
                     onChange={(e) => setPagoMonto(e.target.value)}
                     placeholder={form.monto ? `S/ ${form.monto}` : 'Monto'}
                     className={`${inputCls} tabular`}
@@ -428,7 +431,7 @@ export default function ClienteFormModal({ cliente, diaCobroDefault, onClose, on
                   <div className="min-w-0">
                     <span className="tabular text-slate-200">{String(p.fecha).slice(0, 10)}</span>
                     <span className="ml-2 text-slate-400">
-                      {p.concepto === 'PAGO_UNICO' ? 'pago único' : p.concepto === 'RENOVACION_SOPORTE' ? 'renovación soporte' : p.meses === 0 ? 'abono' : `${p.meses} mes(es)`} · {p.medio}
+                      {p.concepto === 'PAGO_UNICO' ? 'abono compra' : p.concepto === 'RENOVACION_SOPORTE' ? 'renovación soporte' : p.meses === 0 ? 'abono' : `${p.meses} mes(es)`} · {p.medio}
                     </span>
                     {p.comprobante && <span className="ml-2 text-slate-500">· {p.comprobante}</span>}
                   </div>

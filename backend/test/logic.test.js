@@ -2,6 +2,30 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { avanzarCobertura, enriquecerCliente, inferirMesesPago, recalcularCoberturaPagos } from '../src/logic.js';
 
+test('a partial one-time purchase does not activate support before the purchase is complete', () => {
+  const cliente = enriquecerCliente({
+    modalidad: 'PAGO_UNICO', monto: 999, compra_pagado: 400,
+    soporte_hasta: '2027-12-11', precio_soporte: 250,
+  }, new Date('2026-12-11T12:00:00'));
+
+  assert.equal(cliente.compra_pagado, 400);
+  assert.equal(cliente.compra_saldo, 599);
+  assert.equal(cliente.compra_estado, 'PARCIAL');
+  assert.equal(cliente.soporte_estado, 'PAGO_PARCIAL');
+  assert.equal(cliente.soporte_hasta, null);
+});
+
+test('a fully paid one-time purchase includes one year of support', () => {
+  const cliente = enriquecerCliente({
+    modalidad: 'PAGO_UNICO', monto: 999, compra_pagado: 999,
+    soporte_hasta: '2027-12-11', precio_soporte: 250,
+  }, new Date('2026-12-11T12:00:00'));
+
+  assert.equal(cliente.compra_estado, 'COMPLETA');
+  assert.equal(cliente.soporte_estado, 'VIGENTE');
+  assert.equal(cliente.soporte_hasta, '2027-12-11');
+});
+
 test('exposes the overdue date for a monthly client before the next cycle is due', () => {
   const cliente = enriquecerCliente({
     pagado_hasta: '2026-08-01', cobertura_base: '2026-07-01', saldo: 0,

@@ -24,6 +24,7 @@ clientesRouter.get('/', async (req, res, next) => {
   try {
     const { rows } = await query(
       `SELECT c.*,
+              COALESCE((SELECT SUM(p.monto_total) FROM pagos p WHERE p.cliente_id = c.id AND p.concepto = 'PAGO_UNICO'), 0)::numeric AS compra_pagado,
               (SELECT MAX(r.fecha) FROM recordatorios r WHERE r.cliente_id = c.id) AS ultimo_recordatorio,
               (SELECT MAX(p.fecha) FROM pagos p WHERE p.cliente_id = c.id) AS ultimo_pago_fecha
        FROM clientes c
@@ -71,7 +72,10 @@ clientesRouter.get('/resumen', async (req, res, next) => {
 // GET /api/clientes/:id  -> cliente + historial de pagos.
 clientesRouter.get('/:id', async (req, res, next) => {
   try {
-    const { rows } = await query('SELECT * FROM clientes WHERE id = $1', [req.params.id]);
+    const { rows } = await query(
+      `SELECT c.*, COALESCE((SELECT SUM(p.monto_total) FROM pagos p WHERE p.cliente_id=c.id AND p.concepto='PAGO_UNICO'),0)::numeric AS compra_pagado
+       FROM clientes c WHERE c.id=$1`, [req.params.id],
+    );
     if (rows.length === 0) return res.status(404).json({ error: 'Cliente no encontrado.' });
     const { rows: pagos } = await query(
       'SELECT * FROM pagos WHERE cliente_id = $1 ORDER BY fecha DESC, id DESC',
@@ -116,6 +120,9 @@ clientesRouter.post('/', async (req, res, next) => {
       monto_total: reqNum(pagoInicial, 'monto_total', { min: 0.01, max: 1e7 }),
       medio: reqEnum(pagoInicial, 'medio', ['EFECTIVO', 'BCP', 'BN', 'YAPE']),
     } : null;
+    if (pagoInicialData && (c.modalidad !== 'PAGO_UNICO' || pagoInicialData.monto_total > c.monto)) {
+      throw new ValidationError('El abono inicial no puede superar el precio de compra.');
+    }
     await client.query('BEGIN');
     const { rows } = await client.query(
       `INSERT INTO clientes (nombre, whatsapp, monto, dia_cobro, pagado_hasta, cobertura_base, saldo, activo, periodo, notas, cobro_vencido, modalidad, precio_soporte)
@@ -137,11 +144,11 @@ clientesRouter.post('/', async (req, res, next) => {
       );
       await client.query(
         `UPDATE clientes SET monto=$1,
-          soporte_hasta=(CURRENT_DATE + INTERVAL '1 year')::date
-         WHERE id=$2`,
-        [pagoInicialData.monto_total, nuevo.id],
+          soporte_hasta=CASE WHEN $2 >= $1 THEN (CURRENT_DATE + INTERVAL '1 year')::date ELSE NULL END
+         WHERE id=$3`,
+        [c.monto, pagoInicialData.monto_total, nuevo.id],
       );
-      nuevo.monto = pagoInicialData.monto_total;
+      nuevo.compra_pagado = pagoInicialData.monto_total;
       const { rows: soporteRows } = await client.query(
         "SELECT to_char(soporte_hasta, 'YYYY-MM-DD') AS soporte_hasta FROM clientes WHERE id=$1",
         [nuevo.id],

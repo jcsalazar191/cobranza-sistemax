@@ -10,16 +10,27 @@ function sumarAnio(fecha) {
 }
 
 async function recalcularSoporte(client, clienteId) {
+  const { rows: clientes } = await client.query('SELECT monto FROM clientes WHERE id=$1', [clienteId]);
+  const precioCompraCentimos = Math.round((Number(clientes[0]?.monto) || 0) * 100);
   const { rows } = await client.query(
-    `SELECT to_char(fecha, 'YYYY-MM-DD') AS fecha, concepto FROM pagos WHERE cliente_id=$1
+    `SELECT to_char(fecha, 'YYYY-MM-DD') AS fecha, concepto, monto_total FROM pagos WHERE cliente_id=$1
      AND concepto IN ('PAGO_UNICO','RENOVACION_SOPORTE') ORDER BY fecha, id`,
     [clienteId],
   );
   let hasta = null;
+  let pagadoCompraCentimos = 0;
+  let fechaCompraCompleta = null;
   for (const p of rows) {
     const fecha = String(p.fecha).slice(0, 10);
-    if (p.concepto === 'PAGO_UNICO' && !hasta) hasta = sumarAnio(fecha);
-    else if (p.concepto === 'RENOVACION_SOPORTE' && hasta) hasta = sumarAnio(hasta > fecha ? hasta : fecha);
+    if (p.concepto === 'PAGO_UNICO') {
+      pagadoCompraCentimos += Math.round(Number(p.monto_total) * 100);
+      if (!fechaCompraCompleta && pagadoCompraCentimos >= precioCompraCentimos) {
+        fechaCompraCompleta = fecha;
+        hasta = sumarAnio(fecha);
+      }
+    } else if (p.concepto === 'RENOVACION_SOPORTE' && hasta && fechaCompraCompleta && fecha >= fechaCompraCompleta) {
+      hasta = sumarAnio(hasta > fecha ? hasta : fecha);
+    }
   }
   await client.query('UPDATE clientes SET soporte_hasta=$1 WHERE id=$2', [hasta, clienteId]);
   return hasta;
@@ -61,14 +72,24 @@ pagosRouter.post('/', async (req, res, next) => {
     }
     const cli = rows[0];
     const modalidad = cli.modalidad || 'RECURRENTE';
-    const concepto = conceptoSolicitado || (modalidad === 'PAGO_UNICO' ? (cli.soporte_hasta ? 'RENOVACION_SOPORTE' : 'PAGO_UNICO') : 'CUOTA');
+    const { rows: compraRows } = await client.query(
+      "SELECT COALESCE(SUM(monto_total),0)::numeric AS pagado FROM pagos WHERE cliente_id=$1 AND concepto='PAGO_UNICO'",
+      [cliente_id],
+    );
+    const compraPagado = Number(compraRows[0].pagado);
+    const compraSaldo = Math.max(0, Number((Number(cli.monto) - compraPagado).toFixed(2)));
+    const concepto = conceptoSolicitado || (modalidad === 'PAGO_UNICO' ? (compraSaldo > 0 ? 'PAGO_UNICO' : 'RENOVACION_SOPORTE') : 'CUOTA');
     if ((modalidad === 'PAGO_UNICO' && concepto === 'CUOTA') || (modalidad !== 'PAGO_UNICO' && concepto !== 'CUOTA')) {
       await client.query('ROLLBACK');
       return res.status(400).json({ error: 'El concepto del pago no coincide con la modalidad del cliente.' });
     }
+    if (modalidad === 'PAGO_UNICO' && concepto === 'RENOVACION_SOPORTE' && compraSaldo > 0) {
+      await client.query('ROLLBACK');
+      return res.status(409).json({ error: `La compra aún tiene un saldo pendiente de S/ ${compraSaldo.toFixed(2)}.` });
+    }
     if (modalidad === 'PAGO_UNICO' && concepto === 'RENOVACION_SOPORTE' && !cli.soporte_hasta) {
       await client.query('ROLLBACK');
-      return res.status(400).json({ error: 'Registra primero el pago único para iniciar el soporte.' });
+      return res.status(400).json({ error: 'Registra primero el pago completo de la compra para iniciar el soporte.' });
     }
     if (modalidad === 'PAGO_UNICO' && concepto === 'RENOVACION_SOPORTE') {
       const { rows: vigenciaRows } = await client.query(
@@ -80,10 +101,13 @@ pagosRouter.post('/', async (req, res, next) => {
       }
     }
     if (modalidad === 'PAGO_UNICO' && concepto === 'PAGO_UNICO') {
-      const { rows: yaComprado } = await client.query("SELECT 1 FROM pagos WHERE cliente_id=$1 AND concepto='PAGO_UNICO' LIMIT 1", [cliente_id]);
-      if (yaComprado.length) {
+      if (compraSaldo <= 0) {
         await client.query('ROLLBACK');
-        return res.status(409).json({ error: 'El pago único ya está registrado; usa Renovar soporte.' });
+        return res.status(409).json({ error: 'La compra ya está pagada; el siguiente pago sería una renovación de soporte.' });
+      }
+      if (monto_total > compraSaldo) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({ error: `El abono supera el saldo pendiente de S/ ${compraSaldo.toFixed(2)}.` });
       }
     }
     const monto = Number(cli.monto);
@@ -109,10 +133,10 @@ pagosRouter.post('/', async (req, res, next) => {
 
     if (modalidad === 'PAGO_UNICO') {
       await recalcularSoporte(client, cliente_id);
-      if (concepto === 'PAGO_UNICO') {
-        await client.query('UPDATE clientes SET monto=$1 WHERE id=$2', [monto_total, cliente_id]);
-      }
-      const { rows: actualizados } = await client.query('SELECT * FROM clientes WHERE id=$1', [cliente_id]);
+      const { rows: actualizados } = await client.query(
+        `SELECT c.*, COALESCE((SELECT SUM(p.monto_total) FROM pagos p WHERE p.cliente_id=c.id AND p.concepto='PAGO_UNICO'),0)::numeric AS compra_pagado
+         FROM clientes c WHERE c.id=$1`, [cliente_id],
+      );
       await client.query('COMMIT');
       return res.status(201).json({ pago: pagoRows[0], cliente: enriquecerCliente(actualizados[0]) });
     }
