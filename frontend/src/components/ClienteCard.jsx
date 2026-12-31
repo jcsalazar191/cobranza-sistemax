@@ -5,6 +5,7 @@ export default function ClienteCard({ cliente, onAbrir, onPago, onRecordar, plan
   const meta = estadoMeta(cliente.estado);
   const inactivo = !cliente.activo;
   const pagoUnico = cliente.modalidad === 'PAGO_UNICO';
+  const cicloAnual = !pagoUnico && cliente.periodo === 'ANUAL' && cliente.inicio_ciclo;
   const link = linkRecordatorio(cliente, plantillaDeuda, plantillaAldia);
   const aviso = haceDias(cliente.ultimo_recordatorio);
   // Por vencer: al dia pero solo cubierto hasta este mes.
@@ -83,6 +84,12 @@ export default function ClienteCard({ cliente, onAbrir, onPago, onRecordar, plan
             </span>
           ) : (
             <span className={Number(cliente.deuda) > 0 ? 'text-amber-300' : 'text-slate-400'}>{resumenEstadoPago(cliente)}</span>
+          )}
+          {cicloAnual && (
+            <span className="block text-sky-300">
+              {cliente.mes_prueba ? 'Prueba previa · ' : 'Ciclo anual · '}
+              inicia {fechaLegible(cliente.inicio_ciclo)}
+            </span>
           )}
           {!pagoUnico && cliente.meses_cobertura > 0 && (
             <span className="block text-slate-600">{cliente.meses_cobertura} meses de cobertura por delante</span>

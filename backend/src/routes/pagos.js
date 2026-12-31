@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { pool } from '../db.js';
-import { enriquecerCliente, recalcularCoberturaPagos, inferirMesesPago } from '../logic.js';
+import { enriquecerCliente, recalcularCoberturaPagos, inferirMesesPago, aISODia1, coberturaBaseDesdeInicioCiclo } from '../logic.js';
 import { reqInt, reqEnum, optStr, reqNum, reqFecha } from '../validate.js';
 
 function sumarAnio(fecha) {
@@ -62,6 +62,8 @@ pagosRouter.post('/', async (req, res, next) => {
     const mesesSolicitados = req.body.meses === undefined
       ? null
       : reqInt(req.body, 'meses', { min: 0, max: 120 });
+    const inicioCiclo = req.body.inicio_ciclo === undefined || req.body.inicio_ciclo === null || req.body.inicio_ciclo === ''
+      ? null : aISODia1(reqFecha(req.body, 'inicio_ciclo'));
 
     await client.query('BEGIN');
 
@@ -111,7 +113,9 @@ pagosRouter.post('/', async (req, res, next) => {
       }
     }
     const monto = Number(cli.monto);
-    const base = cli.cobertura_base || cli.pagado_hasta;
+    const base = inicioCiclo && modalidad === 'RECURRENTE'
+      ? coberturaBaseDesdeInicioCiclo(inicioCiclo)
+      : (cli.cobertura_base || cli.pagado_hasta);
 
     const { rows: tarifas } = await client.query(
       "SELECT monto, periodo, to_char(desde, 'YYYY-MM-DD') AS desde FROM tarifas WHERE cliente_id = $1 ORDER BY desde, id", [cliente_id],
@@ -146,8 +150,8 @@ pagosRouter.post('/', async (req, res, next) => {
     );
     const { pagado_hasta, saldo } = recalcularCoberturaPagos(base, pagos, tarifas, monto, cli.periodo);
     const { rows: cliRows } = await client.query(
-      'UPDATE clientes SET pagado_hasta = $1, saldo = $2, cobertura_base = $3 WHERE id = $4 RETURNING *',
-      [pagado_hasta, saldo, base, cliente_id],
+      'UPDATE clientes SET pagado_hasta = $1, saldo = $2, cobertura_base = $3, inicio_ciclo = COALESCE($4, inicio_ciclo) WHERE id = $5 RETURNING *',
+      [pagado_hasta, saldo, base, inicioCiclo, cliente_id],
     );
 
     await client.query('COMMIT');

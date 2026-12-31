@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { query, pool } from '../db.js';
 import {
-  enriquecerCliente, aISODia1, sumarMeses, recalcularCoberturaPagos, diffMeses,
+  enriquecerCliente, aISODia1, sumarMeses, coberturaBaseDesdeInicioCiclo, recalcularCoberturaPagos, diffMeses,
 } from '../logic.js';
 import { tarifasDe, tarifasMap } from '../tarifas.js';
 import {
@@ -95,6 +95,9 @@ function parseClienteBody(body) {
     pagado_hasta: aISODia1(reqFecha(body, 'pagado_hasta')),
     activo: reqBool(body, 'activo', true),
     periodo: optEnum(body, 'periodo', PERIODOS, 'MENSUAL'),
+    inicio_ciclo: body.inicio_ciclo === undefined || body.inicio_ciclo === null || body.inicio_ciclo === ''
+      ? undefined : aISODia1(reqFecha(body, 'inicio_ciclo')),
+    mes_prueba: reqBool(body, 'mes_prueba', false),
     modalidad: optEnum(body, 'modalidad', ['RECURRENTE', 'PAGO_UNICO'], 'RECURRENTE'),
     precio_soporte: reqNum({ precio_soporte: body.precio_soporte ?? 250 }, 'precio_soporte', { min: 0, max: 1e7 }),
     notas: optStr(body, 'notas', { max: 2000 }),
@@ -125,9 +128,11 @@ clientesRouter.post('/', async (req, res, next) => {
     }
     await client.query('BEGIN');
     const { rows } = await client.query(
-      `INSERT INTO clientes (nombre, whatsapp, monto, dia_cobro, pagado_hasta, cobertura_base, saldo, activo, periodo, notas, cobro_vencido, modalidad, precio_soporte)
-       VALUES ($1,$2,$3,$4,$5,$5,0,$6,$7,$8,$9,$10,$11) RETURNING *`,
-      [c.nombre, c.whatsapp, c.monto, c.dia_cobro, c.pagado_hasta, c.activo, c.periodo, c.notas, c.cobro_vencido, c.modalidad, c.precio_soporte],
+      `INSERT INTO clientes (nombre, whatsapp, monto, dia_cobro, pagado_hasta, cobertura_base, saldo, activo, periodo, inicio_ciclo, mes_prueba, notas, cobro_vencido, modalidad, precio_soporte)
+       VALUES ($1,$2,$3,$4,$5,COALESCE($6,$5),0,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING *`,
+      [c.nombre, c.whatsapp, c.monto, c.dia_cobro, c.pagado_hasta,
+        c.inicio_ciclo ? coberturaBaseDesdeInicioCiclo(c.inicio_ciclo) : null,
+        c.activo, c.periodo, c.inicio_ciclo ?? null, c.mes_prueba, c.notas, c.cobro_vencido, c.modalidad, c.precio_soporte],
     );
     const nuevo = rows[0];
     if (c.modalidad === 'RECURRENTE') {
@@ -182,7 +187,7 @@ clientesRouter.put('/:id', async (req, res, next) => {
       : null;
     await client.query('BEGIN');
     const { rows: cur } = await client.query(
-      'SELECT monto, periodo, modalidad, pagado_hasta, cobertura_base FROM clientes WHERE id = $1 FOR UPDATE', [req.params.id],
+      'SELECT monto, periodo, modalidad, pagado_hasta, cobertura_base, inicio_ciclo, mes_prueba FROM clientes WHERE id = $1 FOR UPDATE', [req.params.id],
     );
     if (cur.length === 0) {
       await client.query('ROLLBACK');
@@ -221,9 +226,12 @@ clientesRouter.put('/:id', async (req, res, next) => {
       : tRows;
 
     // Desplaza la cobertura_base si el usuario movio manualmente el pagado_hasta.
+    const inicioCiclo = c.inicio_ciclo === undefined ? prev.inicio_ciclo : c.inicio_ciclo;
     const base0 = prev.cobertura_base || prev.pagado_hasta;
     const delta = diffMeses(prev.pagado_hasta, c.pagado_hasta);
-    const cobertura_base = aISODia1(sumarMeses(base0, delta));
+    const cobertura_base = inicioCiclo
+      ? coberturaBaseDesdeInicioCiclo(inicioCiclo)
+      : aISODia1(sumarMeses(base0, delta));
 
     const { pagado_hasta, saldo } = recalcularCoberturaPagos(cobertura_base, pagos, tarifas, c.monto, c.periodo);
 
@@ -235,9 +243,10 @@ clientesRouter.put('/:id', async (req, res, next) => {
     }
     const { rows } = await client.query(
       `UPDATE clientes SET nombre=$1, whatsapp=$2, monto=$3, dia_cobro=$4,
-              pagado_hasta=$5, cobertura_base=$6, saldo=$7, activo=$8, periodo=$9, notas=$10, cobro_vencido=$11, modalidad=$12, precio_soporte=$13, dinero_aplicado=0
-       WHERE id=$14 RETURNING *`,
-      [c.nombre, c.whatsapp, c.monto, c.dia_cobro, pagado_hasta, cobertura_base, saldo, c.activo, c.periodo, c.notas, c.cobro_vencido, c.modalidad, c.precio_soporte, req.params.id],
+              pagado_hasta=$5, cobertura_base=$6, saldo=$7, activo=$8, periodo=$9, inicio_ciclo=$10, mes_prueba=$11, notas=$12, cobro_vencido=$13, modalidad=$14, precio_soporte=$15, dinero_aplicado=0
+       WHERE id=$16 RETURNING *`,
+      [c.nombre, c.whatsapp, c.monto, c.dia_cobro, pagado_hasta, cobertura_base, saldo, c.activo, c.periodo, inicioCiclo, c.mes_prueba,
+        c.notas, c.cobro_vencido, c.modalidad, c.precio_soporte, req.params.id],
     );
     // ?dry=1 = simulacion: devuelve el resultado (deuda, cobertura) sin guardar nada.
     await client.query(req.query.dry ? 'ROLLBACK' : 'COMMIT');

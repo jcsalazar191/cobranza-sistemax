@@ -29,6 +29,12 @@ export function aISODia1(fecha) {
   return `${d.getFullYear()}-${mm}-01`;
 }
 
+// Convierte el primer mes del ciclo contratado en la base que usa el modelo
+// de cobertura. La base representa el mes inmediatamente anterior al ciclo.
+export function coberturaBaseDesdeInicioCiclo(inicioCiclo) {
+  return aISODia1(sumarMeses(inicioCiclo, -1));
+}
+
 // Etiqueta legible: "junio 2026".
 export function etiquetaMes(fecha) {
   const d = aPrimerDiaMes(fecha);

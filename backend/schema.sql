@@ -35,6 +35,10 @@ CREATE TABLE clientes (
     -- Plan de pago del cliente
     periodo       TEXT        NOT NULL DEFAULT 'MENSUAL'
                   CHECK (periodo IN ('MENSUAL','TRIMESTRAL','SEMESTRAL','ANUAL')),
+    -- Primer mes del ciclo contratado. Permite registrar meses de prueba antes
+    -- del inicio del periodo pagado sin mover la fecha real del pago.
+    inicio_ciclo  DATE,
+    mes_prueba    BOOLEAN     NOT NULL DEFAULT FALSE,
     modalidad     TEXT        NOT NULL DEFAULT 'RECURRENTE'
                   CHECK (modalidad IN ('RECURRENTE','PAGO_UNICO')),
     precio_soporte NUMERIC(10,2) NOT NULL DEFAULT 250 CHECK (precio_soporte >= 0),

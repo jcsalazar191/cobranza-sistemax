@@ -21,10 +21,10 @@ importRouter.post('/', async (req, res, next) => {
 
     for (const c of clientes) {
       await client.query(
-        `INSERT INTO clientes (id, nombre, whatsapp, monto, dia_cobro, pagado_hasta, activo, periodo, notas, creado_en, modalidad, precio_soporte, soporte_hasta)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9, COALESCE($10, now()),$11,$12,$13)`,
+        `INSERT INTO clientes (id, nombre, whatsapp, monto, dia_cobro, pagado_hasta, activo, periodo, inicio_ciclo, mes_prueba, notas, creado_en, modalidad, precio_soporte, soporte_hasta)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11, COALESCE($12, now()),$13,$14,$15)`,
         [c.id, c.nombre, c.whatsapp, c.monto, c.dia_cobro, c.pagado_hasta,
-          c.activo ?? true, c.periodo ?? 'MENSUAL', c.notas ?? null, c.creado_en ?? null,
+          c.activo ?? true, c.periodo ?? 'MENSUAL', c.inicio_ciclo ?? null, c.mes_prueba ?? false, c.notas ?? null, c.creado_en ?? null,
           c.modalidad ?? 'RECURRENTE', c.precio_soporte ?? 250, c.soporte_hasta ?? null],
       );
     }

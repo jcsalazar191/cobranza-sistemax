@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react';
 import Modal from './Modal.jsx';
 import { api } from '../api.js';
-import { soles, aMonthInput, PERIODOS, periodoMeta, linkRecibo, resumenEstadoPago } from '../lib/ui.js';
+import { soles, aMonthInput, PERIODOS, periodoMeta, linkRecibo, resumenEstadoPago, fechaLegible } from '../lib/ui.js';
 import { IconTrash, IconWhatsapp } from './Icons.jsx';
 
 function mesActual() {
@@ -47,6 +47,8 @@ export default function ClienteFormModal({ cliente, diaCobroDefault, onClose, on
     cobro_vencido: cliente?.cobro_vencido ?? false,
     modalidad: cliente?.modalidad ?? 'RECURRENTE',
     precio_soporte: cliente?.precio_soporte ?? 250,
+    inicio_ciclo: aMonthInput(cliente?.inicio_ciclo),
+    mes_prueba: Boolean(cliente?.mes_prueba),
   });
   const [guardando, setGuardando] = useState(false);
   const [error, setError] = useState('');
@@ -69,6 +71,9 @@ export default function ClienteFormModal({ cliente, diaCobroDefault, onClose, on
     && (Number(form.monto) !== Number(cliente.monto) || form.periodo !== cliente.periodo);
 
   const tarifaDesde = desdeManual ?? shiftMes(form.pagado_hasta || mesActual(), 1);
+  const cicloAnual = form.modalidad === 'RECURRENTE' && form.periodo === 'ANUAL';
+  const cicloFin = form.inicio_ciclo ? shiftMes(form.inicio_ciclo, 11) : '';
+  const mesPrueba = form.inicio_ciclo ? shiftMes(form.inicio_ciclo, -1) : '';
 
   // Vista previa: simula el guardado en el servidor (sin escribir) al cambiar plan/monto/desde.
   useEffect(() => {
@@ -98,6 +103,10 @@ export default function ClienteFormModal({ cliente, diaCobroDefault, onClose, on
       setError('WhatsApp debe tener 9 digitos (sin +51).');
       return;
     }
+    if (cicloAnual && !form.inicio_ciclo && !editando) {
+      setError('Indica el mes en que inicia el ciclo anual.');
+      return;
+    }
     setGuardando(true);
     // Alta "ya pago": se crea cubierto hasta el mes anterior y el pago inicial
     // lo lleva al mes actual (queda al dia, con ingreso e historial reales).
@@ -121,6 +130,10 @@ export default function ClienteFormModal({ cliente, diaCobroDefault, onClose, on
         precio_soporte: Number(form.precio_soporte),
         notas: form.notas.trim() || null,
         cobro_vencido: Boolean(form.cobro_vencido),
+        ...(cicloAnual && form.inicio_ciclo ? {
+          inicio_ciclo: `${form.inicio_ciclo}-01`,
+          mes_prueba: Boolean(form.mes_prueba),
+        } : {}),
         ...(cambioTarifa ? { tarifa_desde: `${tarifaDesde}-01` } : {}),
       }, cliente?.id, pagoInicial);
     } catch (err) {
@@ -168,7 +181,12 @@ export default function ClienteFormModal({ cliente, diaCobroDefault, onClose, on
                 ['PAGO_UNICO', 'Pago único'],
               ].map(([valor, texto]) => (
                 <button key={valor} type="button" aria-pressed={form.modalidad === valor}
-                  onClick={() => setForm((f) => ({ ...f, modalidad: valor, ...(valor === 'PAGO_UNICO' && !f.monto ? { monto: 999 } : {}) }))}
+                  onClick={() => setForm((f) => ({
+                    ...f,
+                    modalidad: valor,
+                    ...(valor === 'PAGO_UNICO' && !f.monto ? { monto: 999 } : {}),
+                    ...(valor === 'PAGO_UNICO' ? { inicio_ciclo: '', mes_prueba: false } : {}),
+                  }))}
                   className={`h-11 rounded-xl border text-sm font-semibold ${form.modalidad === valor ? 'bg-emerald-500 text-slate-950 border-emerald-500' : 'bg-slate-800 text-slate-300 border-slate-700'}`}>
                   {texto}
                 </button>
@@ -308,7 +326,7 @@ export default function ClienteFormModal({ cliente, diaCobroDefault, onClose, on
           </div>
         )}
 
-        {form.modalidad === 'RECURRENTE' && (editando || !yaPago) && (
+        {form.modalidad === 'RECURRENTE' && form.periodo !== 'ANUAL' && (editando || !yaPago) && (
           <div>
             <label htmlFor="pagado_hasta" className={labelCls}>Último mes pagado</label>
             <div className="flex items-stretch gap-2">
@@ -335,6 +353,10 @@ export default function ClienteFormModal({ cliente, diaCobroDefault, onClose, on
                 onClick={() => setForm((f) => ({
                   ...f,
                   periodo: p.key,
+                  ...(p.key === 'ANUAL' && !editando ? {
+                    inicio_ciclo: f.inicio_ciclo || shiftMes(mesActual(), 1),
+                    mes_prueba: true,
+                  } : {}),
                   // Al CREAR, elegir plan adelanta la cobertura; al EDITAR no toca la fecha
                   // (para no mover datos reales por error; usa − / + para eso).
                   pagado_hasta: editando ? f.pagado_hasta : shiftMes(mesActual(), p.meses),
@@ -355,6 +377,45 @@ export default function ClienteFormModal({ cliente, diaCobroDefault, onClose, on
               : 'Al elegir un plan, "Pagado hasta" se adelanta esos meses (Semestral = +6).'}
           </p>
         </div>}
+
+        {cicloAnual && (
+          <div className="rounded-xl bg-sky-500/10 border border-sky-500/30 px-4 py-3 space-y-3">
+            <div>
+              <label htmlFor="inicio_ciclo" className="block text-sm font-medium text-sky-100 mb-1.5">Inicio del ciclo anual</label>
+              <input
+                id="inicio_ciclo"
+                type="month"
+                value={form.inicio_ciclo}
+                onChange={(e) => setForm((f) => ({ ...f, inicio_ciclo: e.target.value }))}
+                className={`${inputCls} tabular`}
+              />
+              <p className="mt-1 text-xs text-sky-200/70">El pago puede registrarse hoy y el servicio comenzar en el mes que elijas.</p>
+            </div>
+            <div className="flex items-center justify-between gap-3 rounded-lg bg-slate-900/40 px-3 py-2">
+              <div>
+                <p className="text-sm font-medium text-sky-100">Mes anterior de prueba</p>
+                <p className="text-xs text-sky-200/70">{mesPrueba ? `Prueba gratis durante ${mesLabel(mesPrueba)}` : 'El ciclo comienza directamente en el mes elegido'}</p>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={Boolean(form.mes_prueba)}
+                aria-label="Mes anterior de prueba"
+                onClick={() => setForm((f) => ({ ...f, mes_prueba: !f.mes_prueba }))}
+                className={`relative w-12 h-7 rounded-full transition-colors cursor-pointer shrink-0 ${form.mes_prueba ? 'bg-sky-500' : 'bg-slate-600'}`}
+              >
+                <span className={`absolute top-1 left-1 w-5 h-5 rounded-full bg-white transition-transform ${form.mes_prueba ? 'translate-x-5' : ''}`} />
+              </button>
+            </div>
+            {form.inicio_ciclo && (
+              <div className="rounded-lg bg-slate-900/60 px-3 py-2 text-xs text-sky-100">
+                {form.mes_prueba && <p>Prueba hasta el último día de {mesLabel(mesPrueba)}.</p>}
+                <p>Ciclo anual desde el 1 de {mesLabel(form.inicio_ciclo)} hasta el último día de {mesLabel(cicloFin)}.</p>
+                <p>Próximo cobro el 1 de {mesLabel(shiftMes(cicloFin, 1))}.</p>
+              </div>
+            )}
+          </div>
+        )}
 
         <div className="flex items-center justify-between rounded-xl bg-slate-800/60 border border-slate-700/60 px-4 py-3">
           <div>
