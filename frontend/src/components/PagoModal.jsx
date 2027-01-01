@@ -2,6 +2,45 @@ import { useState, useEffect } from 'react';
 import Modal from './Modal.jsx';
 import { soles, MEDIOS, MESES_OPCIONES, periodoMeta, montoSugerido, mesesCobrados, DESCUENTO_MESES } from '../lib/ui.js';
 
+const MESES_NOMBRE = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
+
+function sumarMeses(iso, cantidad) {
+  const [anio, mes] = String(iso || '').slice(0, 7).split('-').map(Number);
+  if (!anio || !mes) return null;
+  const d = new Date(anio, mes - 1 + cantidad, 1);
+  return { anio: d.getFullYear(), mes: d.getMonth() };
+}
+
+function tarifaSiguiente(cliente) {
+  const siguiente = sumarMeses(cliente.pagado_hasta, 1);
+  if (!siguiente) return Number(cliente.monto) || 0;
+  const clave = `${siguiente.anio}-${String(siguiente.mes + 1).padStart(2, '0')}`;
+  let monto = Number(cliente.monto) || 0;
+  const tarifas = [...(cliente.tarifas || [])].sort((a, b) => String(a.desde).localeCompare(String(b.desde)));
+  for (const tarifa of tarifas) {
+    if (String(tarifa.desde).slice(0, 7) <= clave) monto = Number(tarifa.monto) || monto;
+  }
+  return monto;
+}
+
+function mesLegible(ym) {
+  return ym ? `${MESES_NOMBRE[ym.mes]} ${ym.anio}` : 'sin fecha';
+}
+
+function proximoCobro(ultimoMesCubierto, diaCobro, cobroVencido) {
+  const ym = sumarMeses(ultimoMesCubierto, cobroVencido ? 2 : 1);
+  if (!ym) return null;
+  const ultimoDia = new Date(ym.anio, ym.mes + 1, 0).getDate();
+  const dia = Math.min(Math.max(Number(diaCobro) || 1, 1), ultimoDia);
+  return `${dia} de ${MESES_NOMBRE[ym.mes]} de ${ym.anio}`;
+}
+
+function fechaCorta(iso) {
+  if (!iso) return 'sin fecha';
+  const [anio, mes, dia] = String(iso).slice(0, 10).split('-').map(Number);
+  return `${dia} ${MESES_NOMBRE[mes - 1]?.slice(0, 3) || ''} ${anio}`;
+}
+
 // `inicial` (opcional) pre-llena el formulario, p.ej. desde el chat de voz.
 //   { meses, medio, fecha, comprobante, montoTotal, abono }
 export default function PagoModal({ cliente, onClose, onGuardar, inicial = {} }) {
@@ -24,13 +63,24 @@ export default function PagoModal({ cliente, onClose, onGuardar, inicial = {} })
   const [abono, setAbono] = useState(inicial.abono ?? false); // abono parcial: no avanza pagado_hasta
   const [guardando, setGuardando] = useState(false);
   const [error, setError] = useState('');
+  const tarifaAplicable = tarifaSiguiente(cliente);
 
   // Sugerencia automatica (con descuento semestral/anual), salvo abono o edicion manual.
   useEffect(() => {
-    if (!pagoUnico && !montoEditado && !abono) setMontoTotal(montoSugerido(meses, cliente.monto));
-  }, [meses, cliente.monto, montoEditado, abono, pagoUnico]);
+    if (!pagoUnico && !montoEditado && !abono) setMontoTotal(montoSugerido(meses, tarifaAplicable));
+  }, [meses, tarifaAplicable, montoEditado, abono, pagoUnico]);
 
   const descuento = DESCUENTO_MESES[meses] || 0; // meses gratis para 6/12
+  const costoSeleccion = montoSugerido(meses, tarifaAplicable);
+  const cubreSeleccion = pagoUnico || abono
+    || Number(cliente.saldo || 0) + Number(montoTotal || 0) >= costoSeleccion;
+  const cubiertoHasta = sumarMeses(cliente.pagado_hasta, pagoUnico || abono ? 0 : meses);
+  const cubiertoHastaIso = cubiertoHasta
+    ? `${cubiertoHasta.anio}-${String(cubiertoHasta.mes + 1).padStart(2, '0')}-01`
+    : null;
+  const cobroSiguiente = !pagoUnico && !abono
+    ? proximoCobro(cubiertoHastaIso, cliente.dia_cobro, Boolean(cliente.cobro_vencido))
+    : null;
 
   async function submit(e) {
     e.preventDefault();
@@ -92,7 +142,7 @@ export default function PagoModal({ cliente, onClose, onGuardar, inicial = {} })
         ) : <div className="flex items-center justify-between rounded-xl bg-slate-800/60 border border-slate-700/60 px-4 py-3">
           <div>
             <p className="text-sm font-medium text-slate-200">Abono parcial</p>
-            <p className="text-xs text-slate-500">Registra el dinero pero NO avanza la cobertura.</p>
+            <p className="text-xs text-slate-500">Registra el dinero; no cambia la cobertura.</p>
           </div>
           <button
             type="button"
@@ -108,20 +158,20 @@ export default function PagoModal({ cliente, onClose, onGuardar, inicial = {} })
 
         {!pagoUnico && !abono && (
           <fieldset>
-            <legend className="text-sm font-medium text-slate-300 mb-2">Meses que cubre</legend>
-            <div className="grid grid-cols-4 gap-2">
+            <legend className="text-sm font-medium text-slate-300 mb-2">Cobertura</legend>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
               {MESES_OPCIONES.map((m) => (
                 <button
                   key={m}
                   type="button"
                   onClick={() => setMeses(m)}
                   aria-pressed={meses === m}
-                  className={`h-12 rounded-xl font-semibold tabular border transition-colors cursor-pointer
+                  className={`min-h-12 px-2 rounded-xl text-xs sm:text-sm font-semibold tabular border transition-colors cursor-pointer
                     ${meses === m
                       ? 'bg-emerald-500 text-slate-950 border-emerald-500'
                       : 'bg-slate-800 text-slate-200 border-slate-700 hover:bg-slate-700'}`}
                 >
-                  {m}
+                  {m === 6 ? '6 meses · pagas 5' : m === 12 ? '12 meses · pagas 10' : `${m} ${m === 1 ? 'mes' : 'meses'}`}
                 </button>
               ))}
             </div>
@@ -150,7 +200,7 @@ export default function PagoModal({ cliente, onClose, onGuardar, inicial = {} })
 
         <div>
           <label htmlFor="fecha_pago" className="block text-sm font-medium text-slate-300 mb-2">
-            Fecha del pago
+            Fecha de recepción
           </label>
           <input
             id="fecha_pago"
@@ -159,7 +209,7 @@ export default function PagoModal({ cliente, onClose, onGuardar, inicial = {} })
             onChange={(e) => setFecha(e.target.value)}
             className="w-full h-12 px-4 rounded-xl bg-slate-800 border border-slate-700 text-slate-100 tabular focus:outline-none focus:ring-2 focus:ring-emerald-500/60"
           />
-          <p className="mt-1 text-xs text-slate-500">Cámbiala si registras un pago de un mes anterior.</p>
+          <p className="mt-1 text-xs text-slate-500">La fecha del recibo no cambia los meses cubiertos.</p>
         </div>
 
         <div>
@@ -197,10 +247,26 @@ export default function PagoModal({ cliente, onClose, onGuardar, inicial = {} })
             {pagoUnico
               ? (esCompra ? `No puedes abonar más que el saldo de ${soles(compraSaldo)}. El soporte empieza cuando la compra quede pagada.` : 'Al registrar la renovación, el soporte se extenderá por un año.')
               : abono
-              ? 'Queda como abono; "pagado hasta" no cambia. El cliente sigue debiendo.'
-              : `Sugerido ${soles(montoSugerido(meses, cliente.monto))} (${mesesCobrados(meses)} × ${soles(cliente.monto)}${descuento ? ` · ${descuento} mes${descuento > 1 ? 'es' : ''} gratis` : ''}). Cubre ${meses} mes${meses > 1 ? 'es' : ''}.`}
+              ? 'Abono registrado. No cambia la cobertura.'
+              : `Sugerido ${soles(montoSugerido(meses, tarifaAplicable))} (${mesesCobrados(meses)} × ${soles(tarifaAplicable)}${descuento ? ` · ${descuento} mes${descuento > 1 ? 'es' : ''} gratis` : ''}).`}
           </p>
         </div>
+
+        {!pagoUnico && (
+          <div aria-live="polite" className="rounded-xl border border-slate-700 bg-slate-800/50 px-3 py-2.5 text-xs sm:text-sm text-slate-300">
+            <p><span className="text-slate-500">Recibido:</span> {fechaCorta(fecha)}</p>
+            {abono ? (
+              <p className="mt-1 text-amber-300">No cambia la cobertura ni el próximo cobro.</p>
+            ) : !cubreSeleccion ? (
+              <p className="mt-1 text-amber-300">Monto insuficiente. Falta {soles(Math.max(0, costoSeleccion - Number(cliente.saldo || 0) - Number(montoTotal || 0)))} para cubrir {meses} {meses === 1 ? 'mes' : 'meses'}; regístralo como abono o aumenta el monto.</p>
+            ) : (
+              <>
+                <p className="mt-1"><span className="text-slate-500">Cubre hasta:</span> {mesLegible(cubiertoHasta)}</p>
+                <p className="mt-1"><span className="text-slate-500">Próximo cobro:</span> {cobroSiguiente || 'sin fecha'}</p>
+              </>
+            )}
+          </div>
+        )}
 
         {error && <p className="text-sm text-red-400">{error}</p>}
       </form>

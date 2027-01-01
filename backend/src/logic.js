@@ -64,7 +64,9 @@ export function mesesDebe(pagadoHasta, hoy = new Date(), diaCobro = 1, cobroVenc
   const ph = aPrimerDiaMes(pagadoHasta);
   const dia = Number(diaCobro) >= 1 && Number(diaCobro) <= 31 ? Number(diaCobro) : 1;
   const objetivo = new Date(hoy.getFullYear(), hoy.getMonth(), 1);
-  if (hoy.getDate() < dia) objetivo.setMonth(objetivo.getMonth() - 1); // aun no llega su dia
+  const ultimoDia = new Date(hoy.getFullYear(), hoy.getMonth() + 1, 0).getDate();
+  const diaEfectivo = Math.min(dia, ultimoDia);
+  if (hoy.getDate() < diaEfectivo) objetivo.setMonth(objetivo.getMonth() - 1); // aun no llega su dia
   if (cobroVencido) objetivo.setMonth(objetivo.getMonth() - 1);        // paga al final
   const diff = indiceMes(objetivo) - indiceMes(ph);
   return diff > 0 ? diff : 0;
@@ -302,7 +304,9 @@ export function enriquecerCliente(c, hoy = new Date()) {
   const saldo = Number(c.saldo) || 0;
   const deuda = Number(Math.max(0, deudaBruta - saldo).toFixed(2));
   const diaCobro = Number(c.dia_cobro) || 1;
-  const mesVencimiento = sumarMeses(c.pagado_hasta, 1);
+  // En cobro vencido, el periodo pendiente vence al cierre del mes siguiente
+  // al ultimo mes cubierto (ej. cubierto hasta diciembre -> enero vence el 28 de febrero).
+  const mesVencimiento = sumarMeses(c.pagado_hasta, c.cobro_vencido ? 2 : 1);
   const ultimoDiaDelMes = new Date(mesVencimiento.getFullYear(), mesVencimiento.getMonth() + 1, 0).getDate();
   const diaVencimiento = Math.min(diaCobro, ultimoDiaDelMes);
   const fechaVencimiento = `${aISODia1(mesVencimiento).slice(0, 7)}-${String(diaVencimiento).padStart(2, '0')}`;

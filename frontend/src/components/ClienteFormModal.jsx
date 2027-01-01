@@ -1,13 +1,15 @@
 import { useState, useEffect } from 'react';
 import Modal from './Modal.jsx';
 import { api } from '../api.js';
-import { soles, aMonthInput, PERIODOS, periodoMeta, linkRecibo, resumenEstadoPago, fechaLegible } from '../lib/ui.js';
+import { soles, aMonthInput, PERIODOS, periodoMeta, montoSugerido, linkRecibo, resumenEstadoPago, fechaLegible } from '../lib/ui.js';
 import { IconTrash, IconWhatsapp } from './Icons.jsx';
 
 function mesActual() {
   const d = new Date();
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
 }
+
+function mesAnterior() { return shiftMes(mesActual(), -1); }
 
 // Desplaza un valor 'YYYY-MM' por n meses.
 function shiftMes(ym, n) {
@@ -40,7 +42,7 @@ export default function ClienteFormModal({ cliente, diaCobroDefault, onClose, on
     whatsapp: cliente?.whatsapp ?? '',
     monto: cliente?.monto ?? '',
     dia_cobro: cliente?.dia_cobro ?? new Date().getDate(), // dia de creacion = dia que paga
-    pagado_hasta: cliente ? aMonthInput(cliente.pagado_hasta) : mesActual(),
+    pagado_hasta: cliente ? aMonthInput(cliente.pagado_hasta) : mesAnterior(),
     activo: cliente?.activo ?? true,
     periodo: cliente?.periodo ?? 'MENSUAL',
     notas: cliente?.notas ?? '',
@@ -74,6 +76,16 @@ export default function ClienteFormModal({ cliente, diaCobroDefault, onClose, on
   const cicloAnual = form.modalidad === 'RECURRENTE' && form.periodo === 'ANUAL';
   const cicloFin = form.inicio_ciclo ? shiftMes(form.inicio_ciclo, 11) : '';
   const mesPrueba = form.inicio_ciclo ? shiftMes(form.inicio_ciclo, -1) : '';
+  const mesProximoCobro = form.pagado_hasta
+    ? shiftMes(form.pagado_hasta, form.cobro_vencido ? 2 : 1)
+    : '';
+  const proximoCobroDia = mesProximoCobro
+    ? Math.min(Number(form.dia_cobro) || 1, new Date(Number(mesProximoCobro.slice(0, 4)), Number(mesProximoCobro.slice(5, 7)), 0).getDate())
+    : 1;
+  const mesesIniciales = periodoMeta(form.periodo).meses;
+  const montoInicialSugerido = form.modalidad === 'PAGO_UNICO'
+    ? Number(form.monto) || 0
+    : montoSugerido(mesesIniciales, form.monto);
 
   // Vista previa: simula el guardado en el servidor (sin escribir) al cambiar plan/monto/desde.
   useEffect(() => {
@@ -115,7 +127,7 @@ export default function ClienteFormModal({ cliente, diaCobroDefault, onClose, on
     // el pago avanza el bloque del plan (mensual +1, anual +12) y lo deja al dia.
     const pagadoHasta = conPago ? `${shiftMes(mesActual(), -1)}-01` : `${form.pagado_hasta}-01`;
     const pagoInicial = conPago
-      ? { monto_total: pagoMonto !== '' ? Number(pagoMonto) : Number(form.monto), medio: pagoMedio, ...(form.modalidad === 'PAGO_UNICO' ? { concepto: 'PAGO_UNICO' } : {}) }
+      ? { monto_total: pagoMonto !== '' ? Number(pagoMonto) : montoInicialSugerido, medio: pagoMedio, ...(form.modalidad === 'PAGO_UNICO' ? { concepto: 'PAGO_UNICO' } : {}) }
       : null;
     try {
       await onGuardar({
@@ -234,10 +246,10 @@ export default function ClienteFormModal({ cliente, diaCobroDefault, onClose, on
         {form.modalidad === 'RECURRENTE' && <>
         <div className="grid grid-cols-2 gap-3">
           <div>
-            <label htmlFor="dia_cobro" className={labelCls}>Día de cobro</label>
+            <label htmlFor="dia_cobro" className={labelCls}>Día de vencimiento</label>
             <input id="dia_cobro" type="number" min="1" max="31" required
               value={form.dia_cobro} onChange={set('dia_cobro')} className={`${inputCls} tabular`} />
-            <p className="mt-1 text-xs text-slate-500">Ese día vence su mes.</p>
+            <p className="mt-1 text-xs text-slate-500">Si el mes no tiene ese día, vence el último día.</p>
           </div>
         </div>
 
@@ -265,11 +277,15 @@ export default function ClienteFormModal({ cliente, diaCobroDefault, onClose, on
             <div className="flex items-center justify-between">
               <div>
                 <p className="text-sm font-medium text-emerald-100">{form.modalidad === 'PAGO_UNICO' ? 'Registrar pago recibido' : 'Ya pagó al registrarse'}</p>
-                <p className="text-xs text-emerald-200/70">{form.modalidad === 'PAGO_UNICO' ? 'Puedes registrar un abono. El año de soporte incluido empieza cuando se complete el precio de compra.' : 'Registra el pago y lo deja al día este mes.'}</p>
+                <p className="text-xs text-emerald-200/70">{form.modalidad === 'PAGO_UNICO' ? 'Puedes registrar un abono. El soporte incluido inicia al completar la compra.' : `Sugerido ${soles(montoInicialSugerido)} · cubre ${mesesIniciales} ${mesesIniciales === 1 ? 'mes' : 'meses'}.`}</p>
               </div>
               <button
                 type="button" role="switch" aria-checked={yaPago} aria-label="Ya pagó al registrarse"
-                onClick={() => setYaPago((v) => !v)}
+                onClick={() => setYaPago((v) => {
+                  const siguiente = !v;
+                  if (!siguiente && !editando) setForm((f) => ({ ...f, pagado_hasta: mesAnterior() }));
+                  return siguiente;
+                })}
                 className={`relative w-12 h-7 rounded-full transition-colors cursor-pointer shrink-0 ${yaPago ? 'bg-emerald-500' : 'bg-slate-600'}`}
               >
                 <span className={`absolute top-1 left-1 w-5 h-5 rounded-full bg-white transition-transform ${yaPago ? 'translate-x-5' : ''}`} />
@@ -282,7 +298,7 @@ export default function ClienteFormModal({ cliente, diaCobroDefault, onClose, on
                   <input
                     id="pago_monto" type="number" min="0" max={form.modalidad === 'PAGO_UNICO' ? form.monto : undefined} step="0.01" value={pagoMonto}
                     onChange={(e) => setPagoMonto(e.target.value)}
-                    placeholder={form.monto ? `S/ ${form.monto}` : 'Monto'}
+                    placeholder={montoInicialSugerido ? `S/ ${montoInicialSugerido}` : 'Monto'}
                     className={`${inputCls} tabular`}
                   />
                 </div>
@@ -327,7 +343,7 @@ export default function ClienteFormModal({ cliente, diaCobroDefault, onClose, on
 
         {form.modalidad === 'RECURRENTE' && form.periodo !== 'ANUAL' && (editando || !yaPago) && (
           <div>
-            <label htmlFor="pagado_hasta" className={labelCls}>Último mes pagado</label>
+            <label htmlFor="pagado_hasta" className={labelCls}>Cobertura hasta</label>
             <div className="flex items-stretch gap-2">
               <button type="button" aria-label={`Retroceder ${paso} mes(es)`}
                 onClick={() => setForm((f) => ({ ...f, pagado_hasta: shiftMes(f.pagado_hasta, -paso) }))} className={stepBtn}>−</button>
@@ -336,8 +352,8 @@ export default function ClienteFormModal({ cliente, diaCobroDefault, onClose, on
                 onClick={() => setForm((f) => ({ ...f, pagado_hasta: shiftMes(f.pagado_hasta, paso) }))} className={stepBtn}>+</button>
             </div>
             <p className="mt-1 text-xs text-slate-500">
-              {form.pagado_hasta && <>Próximo cobro: <span className="text-slate-300">{Number(form.dia_cobro) || 1} de {mesLabel(shiftMes(form.pagado_hasta, 1))}</span> (así se ve en la tarjeta). </>}
-              Los botones avanzan de a {paso} mes(es), segun el plan ({periodoMeta(form.periodo).label}).
+              {form.pagado_hasta && <>Próximo cobro: <span className="text-slate-300">{proximoCobroDia} de {mesLabel(mesProximoCobro)}</span>. </>}
+              Esta fecha es distinta a la fecha en que recibiste el pago.
             </p>
           </div>
         )}
@@ -358,7 +374,7 @@ export default function ClienteFormModal({ cliente, diaCobroDefault, onClose, on
                   } : {}),
                   // Al CREAR, elegir plan adelanta la cobertura; al EDITAR no toca la fecha
                   // (para no mover datos reales por error; usa − / + para eso).
-                  pagado_hasta: editando ? f.pagado_hasta : shiftMes(mesActual(), p.meses),
+                  pagado_hasta: editando || !yaPago ? f.pagado_hasta : shiftMes(mesActual(), p.meses),
                 }))}
                 aria-pressed={form.periodo === p.key}
                 className={`h-11 rounded-xl text-xs font-semibold border transition-colors cursor-pointer

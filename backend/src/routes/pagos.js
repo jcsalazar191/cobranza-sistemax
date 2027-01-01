@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { pool } from '../db.js';
-import { enriquecerCliente, recalcularCoberturaPagos, inferirMesesPago, aISODia1, coberturaBaseDesdeInicioCiclo } from '../logic.js';
+import { enriquecerCliente, recalcularCoberturaPagos, inferirMesesPago, aISODia1, coberturaBaseDesdeInicioCiclo, rateEnMes, sumarMeses } from '../logic.js';
 import { reqInt, reqEnum, optStr, reqNum, reqFecha } from '../validate.js';
 
 function sumarAnio(fecha) {
@@ -123,11 +123,25 @@ pagosRouter.post('/', async (req, res, next) => {
     const { rows: pagosPrevios } = await client.query(
       'SELECT meses, monto_total FROM pagos WHERE cliente_id = $1 ORDER BY id', [cliente_id],
     );
-    const coberturaActual = modalidad === 'RECURRENTE'
-      ? recalcularCoberturaPagos(base, pagosPrevios, tarifas, monto, cli.periodo).pagado_hasta
+    const estadoCoberturaActual = modalidad === 'RECURRENTE'
+      ? recalcularCoberturaPagos(base, pagosPrevios, tarifas, monto, cli.periodo)
       : null;
+    const coberturaActual = estadoCoberturaActual?.pagado_hasta ?? null;
     const pagoMeses = modalidad === 'PAGO_UNICO' ? 0
       : (mesesSolicitados ?? inferirMesesPago(coberturaActual, monto_total, tarifas, monto, cli.periodo));
+
+    // No avances meses si el pago, sumado al saldo a favor existente, no alcanza
+    // el precio del bloque elegido. Un pago menor debe registrarse como abono.
+    if (modalidad === 'RECURRENTE' && pagoMeses > 0) {
+      const montoTarifa = rateEnMes(sumarMeses(coberturaActual, 1), tarifas, monto, cli.periodo).monto;
+      const cuotas = pagoMeses === 12 ? 10 : (pagoMeses === 6 ? 5 : pagoMeses);
+      const costoBloque = Number((cuotas * montoTarifa).toFixed(2));
+      if (Number((Number(estadoCoberturaActual?.saldo || 0) + monto_total).toFixed(2)) < costoBloque) {
+        await client.query('ROLLBACK');
+        const unidad = pagoMeses === 1 ? 'mes' : 'meses';
+        return res.status(400).json({ error: `El monto no alcanza para cubrir ${pagoMeses} ${unidad}. Regístralo como abono o aumenta el monto.` });
+      }
+    }
 
     const { rows: pagoRows } = await client.query(
       `INSERT INTO pagos (cliente_id, fecha, meses, monto_total, medio, comprobante, concepto)
