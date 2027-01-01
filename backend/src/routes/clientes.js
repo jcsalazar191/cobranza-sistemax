@@ -129,7 +129,7 @@ clientesRouter.post('/', async (req, res, next) => {
     await client.query('BEGIN');
     const { rows } = await client.query(
       `INSERT INTO clientes (nombre, whatsapp, monto, dia_cobro, pagado_hasta, cobertura_base, saldo, activo, periodo, inicio_ciclo, mes_prueba, notas, cobro_vencido, modalidad, precio_soporte)
-       VALUES ($1,$2,$3,$4,$5,COALESCE($6,$5),0,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING *`,
+       VALUES ($1,$2,$3,$4,$5::date,COALESCE($6::date,$5::date),0,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING *`,
       [c.nombre, c.whatsapp, c.monto, c.dia_cobro, c.pagado_hasta,
         c.inicio_ciclo ? coberturaBaseDesdeInicioCiclo(c.inicio_ciclo) : null,
         c.activo, c.periodo, c.inicio_ciclo ?? null, c.mes_prueba, c.notas, c.cobro_vencido, c.modalidad, c.precio_soporte],
