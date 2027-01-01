@@ -308,8 +308,7 @@ export default function ClienteFormModal({ cliente, diaCobroDefault, onClose, on
               className={`${inputCls} tabular`}
             />
             <p className="mt-1 text-xs text-amber-200/70">
-              {desdeManual ? 'Elegido a mano. ' : 'Automático: primer mes sin cubrir. '}
-              Los meses anteriores se cobran a la tarifa vieja (S/ {cliente.monto}); desde este mes, S/ {form.monto}.
+              {desdeManual ? 'Inicio elegido manualmente.' : 'Se aplica desde el primer mes sin cubrir.'}
             </p>
             {sim && (
               <div className="mt-3 rounded-lg bg-slate-900/60 border border-amber-500/30 px-3 py-2 text-sm text-amber-100" aria-live="polite">
@@ -371,11 +370,6 @@ export default function ClienteFormModal({ cliente, diaCobroDefault, onClose, on
               </button>
             ))}
           </div>
-          <p className="mt-1 text-xs text-slate-500">
-            {editando
-              ? 'Si cambias plan o monto se crea una tarifa nueva (ver recuadro amarillo). No mueve "Último mes pagado": usa − / + o registra un pago.'
-              : 'Al elegir un plan, "Pagado hasta" se adelanta esos meses (Semestral = +6).'}
-          </p>
         </div>}
 
         {cicloAnual && (
@@ -389,12 +383,10 @@ export default function ClienteFormModal({ cliente, diaCobroDefault, onClose, on
                 onChange={(e) => setForm((f) => ({ ...f, inicio_ciclo: e.target.value }))}
                 className={`${inputCls} tabular`}
               />
-              <p className="mt-1 text-xs text-sky-200/70">El pago puede registrarse hoy y el servicio comenzar en el mes que elijas.</p>
             </div>
             <div className="flex items-center justify-between gap-3 rounded-lg bg-slate-900/40 px-3 py-2">
               <div>
-                <p className="text-sm font-medium text-sky-100">Mes anterior de prueba</p>
-                <p className="text-xs text-sky-200/70">{mesPrueba ? `Prueba gratis durante ${mesLabel(mesPrueba)}` : 'El ciclo comienza directamente en el mes elegido'}</p>
+                <p className="text-sm font-medium text-sky-100">Mes previo de prueba</p>
               </div>
               <button
                 type="button"
@@ -408,10 +400,10 @@ export default function ClienteFormModal({ cliente, diaCobroDefault, onClose, on
               </button>
             </div>
             {form.inicio_ciclo && (
-              <div className="rounded-lg bg-slate-900/60 px-3 py-2 text-xs text-sky-100">
-                {form.mes_prueba && <p>Prueba hasta el último día de {mesLabel(mesPrueba)}.</p>}
-                <p>Ciclo anual desde el 1 de {mesLabel(form.inicio_ciclo)} hasta el último día de {mesLabel(cicloFin)}.</p>
-                <p>Próximo cobro el 1 de {mesLabel(shiftMes(cicloFin, 1))}.</p>
+              <div className="rounded-lg bg-slate-900/60 px-3 py-2 text-xs text-sky-100 leading-relaxed">
+                {form.mes_prueba && <span>Prueba: {mesLabel(mesPrueba)} · </span>}
+                <span>Ciclo: {mesLabel(form.inicio_ciclo)}–{mesLabel(cicloFin)} · </span>
+                <span>Próximo cobro: {mesLabel(shiftMes(cicloFin, 1))}</span>
               </div>
             )}
           </div>
