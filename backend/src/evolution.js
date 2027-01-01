@@ -106,14 +106,29 @@ export async function listarContactos() {
   return evoFetch(creds, `/chat/findContacts/${encodeURIComponent(creds.instance)}`, { method: 'POST', body: {}, timeout: 30000 });
 }
 
+// Narrow, bounded identity evidence lookup; read only, never sends a message.
+export async function mensajesConAliasLid(lid) {
+  if (!/^\d+@lid$/.test(lid)) return [];
+  const creds = await getEvolutionCreds();
+  if (!creds.direct) return [];
+  const data = await evoFetch(creds, `/chat/findMessages/${encodeURIComponent(creds.instance)}`, {
+    method: 'POST', timeout: 6000,
+    body: { where: { key: { remoteJid: lid } }, page: 1, offset: 100 },
+  });
+  const mensajes = Array.isArray(data.messages) ? data.messages : data.messages?.records;
+  return Array.isArray(mensajes) ? mensajes.slice(0, 100) : [];
+}
+
 // Lee el HISTORIAL de mensajes de un chat puntual (paginado). Se usa cuando
 // el dueño marca un lead "por clasificar" como Posible: recien ahi se trae su
 // conversacion real (nunca antes, para no guardar historial de nadie sin
 // confirmar que es un prospecto).
-export async function listarMensajes(remoteJid, { limite = 500 } = {}) {
+export async function listarMensajes(remoteJid, { limite = 500, desdePagina = 1, maxPaginas = 50, detalle = false } = {}) {
   const creds = await getEvolutionCreds();
   const mensajes = [];
-  let page = 1;
+  let page = desdePagina;
+  let leidas = 0;
+  let completo = false;
   for (;;) {
     const data = await evoFetch(creds, `/chat/findMessages/${encodeURIComponent(creds.instance)}`, {
       method: 'POST',
@@ -122,11 +137,26 @@ export async function listarMensajes(remoteJid, { limite = 500 } = {}) {
     });
     const registros = data?.messages?.records || [];
     mensajes.push(...registros);
+    leidas += 1;
     const totalPaginas = data?.messages?.pages || 1;
-    if (page >= totalPaginas || mensajes.length >= limite) break;
+    completo = page >= totalPaginas || registros.length === 0;
     page += 1;
+    if (completo || mensajes.length >= limite || leidas >= maxPaginas) break;
   }
-  return mensajes;
+  return detalle ? { mensajes, siguientePagina: page, completo } : mensajes;
+}
+
+// One read-only provider page, used only on demand by progressive chat loading.
+export async function listarPaginaMensajes(remoteJid, { page, limit, until }) {
+  const creds = await getEvolutionCreds();
+  const data = await evoFetch(creds, `/chat/findMessages/${encodeURIComponent(creds.instance)}`, {
+    method: 'POST', timeout: 6000,
+    body: { page, offset: limit, where: { key: { remoteJid },
+      messageTimestamp: { gte: '2000-01-01T00:00:00.000Z', lte: until } } },
+  });
+  const records = data?.messages?.records;
+  if (!Array.isArray(records)) throw Object.assign(new Error('No se pudo leer el historial de WhatsApp.'), { status: 502 });
+  return { records: records.slice(0, limit), hasMore: page < Number(data.messages.pages || 0) };
 }
 
 // Lee todos los CHATS de la instancia (Evolution directo).

@@ -6,7 +6,8 @@
   'use strict';
   const FUENTE = 'copiloto-sysfarma';
   let ultimoChat = null;
-  let ultimoTotal = 0;
+  let ultimaHuella = null;
+  let reportandoChat = false;
 
   function listo() {
     return Boolean(window.WPP && (WPP.isReady || WPP.webpack?.isReady));
@@ -48,6 +49,8 @@
   }
 
   async function reportarChatActivo() {
+    if (reportandoChat) return;
+    reportandoChat = true;
     try {
       if (!listo()) {
         // Algunas builds de wa-js necesitan que el loader se lance cuando el
@@ -59,11 +62,9 @@
       avisarEstado();
       const chat = WPP.chat.getActiveChat();
       const id = chat?.id?._serialized || null;
-      const total = chat?.msgs?.length || 0;
-      // Reenvia si cambio el chat O llegaron mensajes nuevos al mismo chat.
-      if (id === ultimoChat && total === ultimoTotal) return;
-      ultimoChat = id;
-      ultimoTotal = total;
+      // La lista se vuelve a leer para detectar mensajes nuevos aunque WhatsApp
+      // conserve el mismo total (por ejemplo, una sincronizacion tardia).
+      const cambioChat = id !== ultimoChat;
 
       if (!chat || chat.isGroup) {
         window.postMessage({ fuente: FUENTE, tipo: 'chat', chat: null }, '*');
@@ -71,12 +72,33 @@
       }
       const registros = await WPP.chat.getMessages(chat.id, { count: 60 });
       const mensajes = (registros || [])
-        .map((m) => ({
-          direccion: (m.fromMe ?? m.id?.fromMe) ? 'out' : 'in',
-          cuerpo: textoDeMensaje(m),
-          fecha: m.t ? new Date(m.t * 1000).toISOString() : null,
-        }))
+        .map((m) => {
+          // MsgKey.id is WhatsApp's raw message ID (same identity as Evolution key.id).
+          // _serialized prefixes direction and chat JID, so it cannot dedupe across providers.
+          const rawId = m?.id?.id || (typeof m?.id === 'string' ? m.id : '') || m?.id?._serialized || '';
+          return {
+            id: String(rawId),
+            direccion: (m.fromMe ?? m.id?.fromMe) ? 'out' : 'in',
+            cuerpo: textoDeMensaje(m),
+            fecha: m.t ? new Date(m.t * 1000).toISOString() : null,
+          };
+        })
         .filter((m) => m.cuerpo);
+      // @lid puede resolverse a teléfono después de abrirse el chat; incluirlo
+      // en la huella permite enviar la identidad actualizada aunque el mensaje
+      // más reciente no haya cambiado.
+      let telefono = telefonoDeChat(chat);
+      if (!telefono && chat?.id?.server === 'lid' && WPP.contact?.getPnLidEntry) {
+        try {
+          const pn = (await WPP.contact.getPnLidEntry(chat.id._serialized))?.phoneNumber;
+          telefono = String(pn?.id || pn?._serialized || '').replace(/@.*/, '');
+        } catch { /* sin mapeo: queda solo plantillas */ }
+      }
+      const ultimo = mensajes[mensajes.length - 1];
+      const huella = `${telefono}|${ultimo ? `${ultimo.id}|${ultimo.direccion}|${ultimo.cuerpo}|${ultimo.fecha || ''}` : ''}`;
+      if (!cambioChat && huella === ultimaHuella) return;
+      ultimoChat = id;
+      ultimaHuella = huella;
 
       // Etiquetas: las del chat + el catalogo completo, para que el panel
       // permita ponerlas/quitarlas (organiza el tablero sin salir del chat).
@@ -88,22 +110,14 @@
         }
       } catch { /* sin etiquetas */ }
 
-      // Chats @lid: si el numero no viene en el contacto, wa-js lo resuelve por el mapeo LID <-> telefono.
-      let telefono = telefonoDeChat(chat);
-      if (!telefono && chat?.id?.server === 'lid' && WPP.contact?.getPnLidEntry) {
-        try {
-          const pn = (await WPP.contact.getPnLidEntry(chat.id._serialized))?.phoneNumber;
-          telefono = String(pn?.id || pn?._serialized || '').replace(/@.*/, '');
-        } catch { /* sin mapeo: queda solo plantillas */ }
-      }
-
       window.postMessage({
         fuente: FUENTE,
         tipo: 'chat',
         chat: {
           telefono,
-          // Sin numero (usuario @lid): el LID sirve solo para sugerir, nunca como telefono.
-          lid: !telefono && chat?.id?.server === 'lid' ? String(chat.id.user || '') : '',
+          // Conserva el identificador LID incluso si WPP resuelve el telefono;
+          // el backend lo usa como clave estable para evitar citas duplicadas.
+          lid: chat?.id?.server === 'lid' ? String(chat.id.user || '') : '',
           nombre: chat?.contact?.name || chat?.contact?.pushname || chat?.name || '',
           mensajes,
           etiquetas: (chat.labels || []).map(String),
@@ -111,6 +125,7 @@
         },
       }, '*');
     } catch { /* siguiente tick */ }
+    finally { reportandoChat = false; }
   }
 
   // ponytail: sondeo cada 1.5s; el evento chat.active_chat cambia entre
@@ -188,10 +203,10 @@
       const id = activo?.id?._serialized;
       if (id && telefonoDeChat(activo) === String(d.telefono || '')) {
         Promise.resolve(WPP.labels.addOrRemoveLabels([id], [{ labelId: String(d.labelId), type: d.accion === 'remove' ? 'remove' : 'add' }]))
-          .then(() => { ultimoChat = null; ultimoTotal = -1; reportarChatActivo(); })
+          .then(() => { ultimoChat = null; ultimaHuella = null; reportarChatActivo(); })
           .catch(() => {});
       }
     }
-    if (d.tipo === 'refrescar') { ultimoChat = null; ultimoTotal = -1; reportarChatActivo(); }
+    if (d.tipo === 'refrescar') { ultimoChat = null; ultimaHuella = null; reportarChatActivo(); }
   });
 })();

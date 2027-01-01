@@ -20,6 +20,8 @@ import { waWebhookRouter } from './routes/waWebhook.js';
 import { iniciarRecordatoriosCitas } from './recordatoriosCitas.js';
 import { iniciarReporteSemanal } from './reporteSemanal.js';
 import { leadsRouter } from './routes/leads.js';
+import { iniciarAgendaWhatsApp } from './agenda.js';
+import { iniciarReintentosWebhook } from './waInbox.js';
 
 const app = express();
 const PORT = process.env.PORT || 3100;
@@ -99,5 +101,7 @@ app.listen(PORT, () => {
   console.log(`API cobranza escuchando en http://localhost:${PORT}`);
   cargarDiaGracia(); // sincroniza el dia de plazo guardado
   iniciarRecordatoriosCitas(); // avisa por WhatsApp antes de que llegue cada cita
+  iniciarAgendaWhatsApp(); // consume mensajes durables y gestiona solicitudes de agenda
+  iniciarReintentosWebhook(); // reintenta mensajes persistidos durante caidas o fallos transitorios
   iniciarReporteSemanal(); // resumen del embudo cada lunes 8am
 });

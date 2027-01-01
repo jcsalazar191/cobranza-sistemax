@@ -5,11 +5,14 @@
 // `citas`), asi que sobrevive un reinicio -- lo unico que se pierde es el aviso
 // si el servidor estuvo caido justo en la ventana (rarisimo, y de todos modos
 // la cita se sigue viendo en el buzon).
-import { query } from './db.js';
+import { query, pool } from './db.js';
 import { enviarTexto, normalizarTelefono } from './evolution.js';
+import { esChatExcluido } from './waPrivacy.js';
+import { crearEntregaRecordatorio } from './citaReminderDelivery.js';
 
 const REVISAR_CADA_MS = 60_000;
 let intervalo = null;
+const entregar = crearEntregaRecordatorio({ pool, enviarTexto, normalizarTelefono, esChatExcluido });
 
 async function numeroRecordatorios() {
   const { rows } = await query("SELECT valor FROM config WHERE clave = 'numero_recordatorios'");
@@ -17,49 +20,37 @@ async function numeroRecordatorios() {
   return v ? normalizarTelefono(v) : '';
 }
 
-// Marca la cita como cumplida cuando ya paso hace rato (limpieza; no dispara nada).
-async function cerrarCitasVencidas() {
-  await query(
-    "UPDATE citas SET estado = 'cumplida' WHERE estado = 'pendiente' AND fecha_hora < now() - interval '1 hour'",
+// El paso del tiempo no confirma asistencia: queda pendiente de resultado manual.
+export async function cerrarCitasVencidas(ejecutar = query) {
+  await ejecutar(
+    "UPDATE citas SET estado = 'vencida' WHERE estado = 'pendiente' AND fecha_hora <= now() - interval '1 hour'",
   );
 }
 
 async function revisar() {
   try {
+    await cerrarCitasVencidas();
     const numero = await numeroRecordatorios();
     if (!numero) return; // sin numero configurado, no hay a quien avisar
 
     // Cita cuya ventana de aviso (fecha_hora - recordatorio_minutos) ya llego,
     // que aun no paso, y que no se le aviso todavia.
     const { rows } = await query(
-      `SELECT c.id, c.fecha_hora, c.texto, l.nombre, l.telefono
+      `SELECT c.id, c.lead_id, c.fecha_hora, c.texto, l.nombre, l.telefono, l.lid
        FROM citas c JOIN leads l ON l.id = c.lead_id
        WHERE c.estado = 'pendiente'
          AND c.recordatorio_enviado_at IS NULL
          AND c.fecha_hora > now()
          AND c.fecha_hora <= now() + c.recordatorio_minutos * interval '1 minute'
+         AND NOT EXISTS (SELECT 1 FROM agenda_solicitudes s WHERE s.lead_id=c.lead_id
+           AND s.estado='pendiente' AND s.requiere_revision)
        ORDER BY c.fecha_hora`,
     );
 
     for (const c of rows) {
-      const hora = new Date(c.fecha_hora).toLocaleString('es-PE', {
-        hour: 'numeric', minute: '2-digit', hour12: true, timeZone: 'America/Lima',
-      });
-      const quien = c.nombre || c.telefono;
-      // El numero va siempre: WhatsApp lo hace clicable y abre el chat aunque
-      // el contacto no este agendado.
-      const texto = `⏰ Recordatorio: ${c.texto} con *${quien}* hoy a las ${hora}.\n📱 +${c.telefono}`;
-      try {
-        await enviarTexto(numero, texto);
-        // Se marca ANTES de seguir con la siguiente: si el envio ya salio, no
-        // se debe reintentar aunque algo falle despues (evita duplicados).
-        await query('UPDATE citas SET recordatorio_enviado_at = now() WHERE id = $1', [c.id]);
-      } catch (e) {
-        console.error('[recordatorio-cita] no se pudo avisar:', e?.message || e);
-      }
+      await entregar(c);
     }
 
-    await cerrarCitasVencidas();
   } catch (e) {
     console.error('[recordatorio-cita] error revisando:', e?.message || e);
   }

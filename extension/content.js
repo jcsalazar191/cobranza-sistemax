@@ -33,8 +33,13 @@
   // backend para comparar sugerido vs enviado (su edicion enseña a la IA).
   let pendiente = null;    // { telefono, sugerencia_id, ultimoOut, hasta }
   let wajs = null;         // estado de wa-js reportado por inject.js
+  const sincronizacionesChat = new Map();
 
   const ultimoOut = (msgs) => [...(msgs || [])].reverse().find((m) => m.direccion === 'out')?.cuerpo || null;
+  const lidParaBackend = (lid) => {
+    const valor = String(lid || '').trim();
+    return valor && !valor.includes('@') ? `${valor}@lid` : valor;
+  };
 
   function revisarEnvio(chat) {
     if (!pendiente || !chat || chat.telefono !== pendiente.telefono) return;
@@ -89,6 +94,7 @@
         </section>
         <section id="cop-extra" hidden>
           <p class="cop-titulo-sec">Recordarme</p>
+          <p id="cop-rec-info" class="cop-nota" hidden>El aviso llegará al número interno configurado. WhatsApp no expone el teléfono de este chat.</p>
           <div class="cop-fila">
             <button type="button" class="cop-rec" data-dias="1">⏰ Mañana</button>
             <button type="button" class="cop-rec" data-dias="2">2 días</button>
@@ -185,10 +191,42 @@
   window.addEventListener('message', (ev) => {
     const d = ev.data;
     if (ev.source !== window || d?.fuente !== FUENTE) return;
-    if (d.tipo === 'chat') { chatActual = d.chat; revisarEnvio(d.chat); refrescarFicha(); }
+    if (d.tipo === 'chat') {
+      chatActual = d.chat;
+      revisarEnvio(d.chat);
+      sincronizarConversacion(d.chat);
+      refrescarFicha();
+    }
     if (d.tipo === 'nombres') { enviarNombres(d); return; }
     if (d.tipo === 'wajs') { wajs = d; if (!chatActual) refrescarFicha(); }
   });
+
+  // Detecta confirmaciones/reprogramaciones de cita en el backend. El MAIN
+  // world reporta cambios del chat; esta huella evita reenviar en cada sondeo.
+  async function sincronizarConversacion(chat) {
+    if (!chat || !(chat.telefono || chat.lid) || !Array.isArray(chat.mensajes) || !chat.mensajes.length) return;
+    const ultimo = chat.mensajes[chat.mensajes.length - 1];
+    const claveChat = chat.lid ? `lid:${chat.lid}` : `tel:${chat.telefono}`;
+    const claveMensaje = `${ultimo.id || ''}|${ultimo.fecha || ''}|${ultimo.direccion || ''}|${ultimo.cuerpo || ''}`;
+    // Conserva el LID como clave, pero vuelve a sincronizar si el teléfono se
+    // resuelve después para que el backend pueda completar la identidad.
+    const huella = `${claveChat}|${chat.telefono || ''}|${claveMensaje}`;
+    if (sincronizacionesChat.get(claveChat) === huella) return;
+    sincronizacionesChat.set(claveChat, huella);
+      const r = await api('POST', '/leads/citas/sincronizar-chat', {
+      ...(chat.telefono ? { telefono: chat.telefono } : {}),
+      ...(chat.lid ? { lid: lidParaBackend(chat.lid) } : {}),
+      nombre: chat.nombre || '',
+      mensajes: chat.mensajes.map((m) => ({
+        id: String(m.id || ''),
+        direccion: m.direccion,
+        cuerpo: m.cuerpo,
+        fecha: m.fecha || null,
+      })),
+    }).catch(() => ({ ok: false }));
+    // Deja que el siguiente cambio vuelva a intentar si hubo un error temporal.
+    if (!r.ok && sincronizacionesChat.get(claveChat) === huella) sincronizacionesChat.delete(claveChat);
+  }
 
   chrome.runtime.onMessage.addListener((msg) => {
     if (msg?.tipo === 'abrir-chat' && msg.telefono) {
@@ -211,6 +249,7 @@
     $('cop-sug-zona').hidden = true;
     $('cop-error').hidden = true;
     $('cop-extra').hidden = true;
+    $('cop-rec-info').hidden = true;
     lead = null;
 
     if (!chatActual) {
@@ -227,16 +266,31 @@
       ficha.innerHTML = '<p class="cop-nombre"></p><p class="cop-nota"></p>';
       ficha.querySelector('.cop-nombre').textContent = chatActual.nombre || 'Sin nombre';
       ficha.querySelector('.cop-nota').textContent = chatActual.lid
-        ? 'Sin numero (WhatsApp lo oculta): la IA sugiere con esta conversacion, pero no hay ficha ni se guarda nada.'
+        ? 'WhatsApp oculta el número. La conversación se analiza por su identificador interno.'
         : 'Este chat no expone numero. Solo plantillas.';
+      if (chatActual.lid) {
+        $('cop-extra').hidden = false;
+        $('cop-rec-info').hidden = false;
+        $('cop-notas').disabled = true;
+        $('cop-notas-guardar').disabled = true;
+        $('cop-extra').querySelectorAll('.cop-res').forEach((b) => { b.disabled = true; });
+      }
       return;
     }
+
+    $('cop-notas').disabled = false;
+    $('cop-notas-guardar').disabled = false;
+    $('cop-extra').querySelectorAll('.cop-res').forEach((b) => { b.disabled = false; });
 
     const r = await api('GET', '/leads/por-telefono/' + encodeURIComponent(chatActual.telefono));
     if (r.status === 401) { arrancar(); return; }
     if (r.ok) lead = r.data;
-    $('cop-extra').hidden = !lead;
+    // Seguimiento manual puede crearse aunque el lead todavía no esté fichado.
+    $('cop-extra').hidden = false;
     $('cop-notas').value = lead?.notas || '';
+    $('cop-notas').disabled = !lead;
+    $('cop-notas-guardar').disabled = !lead;
+    $('cop-extra').querySelectorAll('.cop-res').forEach((b) => { b.disabled = !lead; });
 
     const a = lead ? analisis(lead.notas) : null;
     const etapa = a ? (ETAPAS[a[1]] || a[1]) : null;
@@ -329,9 +383,11 @@
   }
 
   async function crearRecordatorio(cuerpo) {
-    if (!chatActual?.telefono) return;
+    if (!(chatActual?.telefono || chatActual?.lid)) return;
     const r = await api('POST', '/leads/recordatorio', {
-      telefono: chatActual.telefono,
+      ...(chatActual.telefono ? { telefono: chatActual.telefono } : {}),
+      ...(chatActual.lid ? { lid: lidParaBackend(chatActual.lid) } : {}),
+      nombre: chatActual.nombre || '',
       nota: $('cop-contexto').value.trim(),
       ...cuerpo,
     });
@@ -341,7 +397,12 @@
   }
 
   for (const b of raiz.querySelectorAll('.cop-rec')) {
-    b.addEventListener('click', () => crearRecordatorio({ dias: Number(b.dataset.dias) }));
+    b.addEventListener('click', () => {
+      const fecha = new Date();
+      fecha.setDate(fecha.getDate() + Number(b.dataset.dias));
+      fecha.setHours(15, 0, 0, 0);
+      crearRecordatorio({ fecha_hora: fecha.toISOString() });
+    });
   }
   // Horas en formato 12h (1-12), por defecto 3 p.m.
   for (let h = 1; h <= 12; h++) {

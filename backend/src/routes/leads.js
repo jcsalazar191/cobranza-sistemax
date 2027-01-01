@@ -1,5 +1,7 @@
 import { Router } from 'express';
-import { query } from '../db.js';
+import { query, pool } from '../db.js';
+import { corregirAtribucion } from '../attribution.js';
+import { cerrarCitasVencidas } from '../recordatoriosCitas.js';
 import {
   enviarTexto, enviarMedia, normalizarTelefono, estadoConexion, obtenerQr, crearInstancia,
   listarChats, listarContactos, listarMensajes,
@@ -15,16 +17,70 @@ import { resolve } from 'node:path';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { jidToPhone } from '../jid.js';
 import { descargarMedia } from '../media.js';
+import { esChatExcluido, politicaPrivacidadConfigurada } from '../waPrivacy.js';
+import { leerPaginaConversacion } from '../conversationPage.js';
+import { listarPaginaMensajes } from '../evolution.js';
+import { contenidoMensaje } from '../messageContent.js';
+import { recibirEventos, procesarEntrada } from '../waInbox.js';
+import { aliasLID, normalizarJid } from '../jid.js';
+import { fechaDeEvento } from '../waInbox.js';
 
 export const leadsRouter = Router();
+
+const privacidad = (res) => res.status(403).json({ ok: false, ignored: 'privacidad' });
+async function identidadPrivada(telefono, lid) {
+  if (esChatExcluido(telefono, lid)) return true;
+  if (!politicaPrivacidadConfigurada() || (!telefono && !lid)) return false;
+  const { rows } = await query('SELECT telefono, lid FROM leads WHERE telefono = $1 OR lid = $2', [telefono || null, lid || null]);
+  return esChatExcluido(telefono, lid, ...rows.flatMap((row) => [row.telefono, row.lid]));
+}
+
+// Runs before handlers touch supplied conversation content, write SQL or call AI.
+leadsRouter.use(async (req, res, next) => {
+  try {
+    const rawLid = req.body?.lid;
+    const lid = typeof rawLid === 'string' && /^\d+$/.test(rawLid) ? `${rawLid}@lid` : rawLid;
+    if (await identidadPrivada(req.body?.telefono, lid)) return privacidad(res);
+    const leadId = req.body?.lead_id ?? req.query?.lead_id;
+    if (politicaPrivacidadConfigurada() && /^\d+$/.test(String(leadId || ''))) {
+      const { rows } = await query('SELECT telefono, lid FROM leads WHERE id = $1', [leadId]);
+      if (rows[0] && esChatExcluido(rows[0].telefono, rows[0].lid)) return privacidad(res);
+    }
+    next();
+  } catch (err) { next(err); }
+});
 
 // Embudo del vendedor (orden = columnas del tablero). Los valores viejos se conservan: contactado=En espera, atendido=Interesado, convertido=Cliente.
 const ESTADOS = ['nuevo', 'contactado', 'atendido', 'demo', 'cotizado', 'por_pagar', 'convertido', 'descartado'];
 
+// Cada decision manual y su historial se guardan o revierten juntos.
+async function transaccion(trabajo) {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const resultado = await trabajo(client);
+    await client.query('COMMIT');
+    return resultado;
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally { client.release(); }
+}
+
+function errorHttp(status, mensaje) {
+  return Object.assign(new Error(mensaje), { status });
+}
+
 // :id numerico (evita 500 por tipo en Postgres). No aplica a rutas estaticas.
-leadsRouter.param('id', (req, res, next, val) => {
+leadsRouter.param('id', async (req, res, next, val) => {
   if (!/^\d+$/.test(val)) return res.status(404).json({ error: 'Lead no encontrado.' });
-  next();
+  try {
+    if (politicaPrivacidadConfigurada()) {
+      const { rows } = await query('SELECT telefono, lid FROM leads WHERE id = $1', [val]);
+      if (rows[0] && esChatExcluido(rows[0].telefono, rows[0].lid)) return privacidad(res);
+    }
+    next();
+  } catch (err) { next(err); }
 });
 
 // GET /api/leads/estado-wa -> estado de conexion del WhatsApp (Evolution).
@@ -80,6 +136,7 @@ leadsRouter.post('/importar-wa', async (req, res, next) => {
     // relleno y NUNCA pisan la fecha/snippet real de un chat.
     for (const e of items) {
       const jid = String(e?.remoteJid || e?.id || e?.jid || '');
+      if (esChatExcluido(jid, e?.remoteJidAlt, e?.lid, e?.phoneNumber)) continue;
       if (jid.endsWith('@g.us') || jid.endsWith('@broadcast') || jid.includes('status')) continue;
 
       let tel = null;
@@ -87,6 +144,7 @@ leadsRouter.post('/importar-wa', async (req, res, next) => {
       if (jid.endsWith('@lid')) { tel = porLid.get(jid) || null; lid = jid; }
       else { tel = jidToPhone(jid) || null; }
       if (!tel || vistos.has(tel)) continue;
+      if (await identidadPrivada(tel, lid)) continue;
       vistos.add(tel);
 
       const nombre = e?.pushName || e?.name || e?.notify || e?.verifiedName || null;
@@ -138,19 +196,22 @@ leadsRouter.get('/todos', async (req, res, next) => {
     // Ahi SI se muestran los "conocido" para poder revisar y reclasificar.
     const soloWeb = req.query.web === '1';
     if (soloWeb) {
-      cond.push(`(l.ultimo_mensaje ~* '${PALABRAS_WEB}' OR EXISTS (SELECT 1 FROM lead_mensajes w WHERE w.lead_id = l.id AND w.direccion = 'in' AND w.cuerpo ~* '${PALABRAS_WEB}'))`);
+      // Source evidence is authoritative for this view; vocabulary remains a
+      // clearly-labeled fallback for legacy chats without attribution.
+      cond.push(`(l.pagina_origen IS NOT NULL OR l.pagina_entrada IS NOT NULL OR
+        (l.ultimo_mensaje ~* '${PALABRAS_WEB}' OR EXISTS (SELECT 1 FROM lead_mensajes w WHERE w.lead_id = l.id AND w.direccion = 'in' AND w.cuerpo ~* '${PALABRAS_WEB}')))`);
     } else {
       cond.push(`categoria <> 'conocido'`);
     }
     const where = `WHERE ${cond.join(' AND ')}`;
     const { rows } = await query(
-      `SELECT l.id, l.telefono, l.nombre, l.foto_url, l.categoria, l.score, l.ultimo_contacto, l.ultimo_mensaje,
+      `SELECT l.*,
               (SELECT m.direccion FROM lead_mensajes m WHERE m.lead_id = l.id ORDER BY m.fecha DESC, m.id DESC LIMIT 1) AS ultima_direccion
        FROM leads l ${where}
        ORDER BY ultimo_contacto DESC NULLS LAST, id DESC LIMIT ${soloWeb ? 1000 : 500}`,
       params,
     );
-    res.json(rows);
+    res.json(rows.filter((lead) => !esChatExcluido(lead.telefono, lead.lid)));
   } catch (err) { next(err); }
 });
 
@@ -162,6 +223,7 @@ leadsRouter.get('/todos', async (req, res, next) => {
 // Evolution. La copia local conserva multimedia procesado; Evolution completa
 // mensajes que llegaron antes de activar el webhook o quedaron sin guardar.
 async function obtenerMensajesLead(leadId, lead) {
+  if (esChatExcluido(lead.telefono, lead.lid)) return [];
   const { rows: locales } = await query(
     `SELECT wa_id, direccion, cuerpo, fecha, tipo, media_archivo, media_mime, media_nombre, media_texto
      FROM lead_mensajes WHERE lead_id = $1 ORDER BY fecha, id`,
@@ -196,13 +258,29 @@ async function obtenerMensajesLead(leadId, lead) {
   return combinados.sort((a, b) => (new Date(a.fecha || 0).getTime() || 0) - (new Date(b.fecha || 0).getTime() || 0));
 }
 
+function paginaConversacion(lead, params) {
+  return leerPaginaConversacion({ lead, params, ejecutar: query, leerRemoto: listarPaginaMensajes,
+    normalizarRemoto: (m) => {
+      const raw = m?.messageTimestamp;
+      const n = Number(raw && typeof raw === 'object' ? raw.low : raw);
+      if (!Number.isFinite(n) || n <= 0) return null;
+      const fecha = new Date(n < 1e12 ? n * 1000 : n);
+      if (!Number.isFinite(fecha.getTime())) return null;
+      const contenido = contenidoMensaje(m);
+      return { wa_id: m?.key?.id || null, direccion: m?.key?.fromMe ? 'out' : 'in',
+        cuerpo: contenido.cuerpo, tipo: contenido.tipo, media_nombre: contenido.mediaNombre, fecha: fecha.toISOString() };
+    } });
+}
+
 leadsRouter.get('/por-clasificar/:id', async (req, res, next) => {
   try {
-    const { rows } = await query('SELECT telefono, nombre, lid FROM leads WHERE id = $1', [req.params.id]);
+    const { rows } = await query('SELECT id, telefono, nombre, lid FROM leads WHERE id = $1', [req.params.id]);
     const lead = rows[0];
     if (!lead) return res.status(404).json({ error: 'No encontrado.' });
-    const mensajes = await obtenerMensajesLead(req.params.id, lead);
-    res.json({ telefono: lead.telefono, nombre: lead.nombre, mensajes });
+    if (esChatExcluido(lead.telefono, lead.lid)) return privacidad(res);
+    const page = await paginaConversacion(lead, req.query);
+    res.json({ telefono: lead.telefono, nombre: lead.nombre, mensajes: page.messages,
+      hasMore: page.hasMore, nextBefore: page.nextBefore });
   } catch (err) { next(err); }
 });
 
@@ -228,13 +306,17 @@ leadsRouter.post('/por-clasificar/:id/sugerir', async (req, res, next) => {
 // nombre de perfil que trajo Evolution. Solo toca leads que ya existen; no crea ninguno.
 leadsRouter.post('/nombres-guardados', async (req, res, next) => {
   try {
-    const lista = (Array.isArray(req.body?.contactos) ? req.body.contactos : []).slice(0, 2000)
+    const candidatos = (Array.isArray(req.body?.contactos) ? req.body.contactos : []).slice(0, 2000)
       .map((c) => ({
         telefono: normalizarTelefono(c?.telefono || ''),
         lid: /^\d+@lid$/.test(String(c?.lid || '')) ? String(c.lid) : '',
         nombre: String(c?.nombre || '').trim().slice(0, 120),
       }))
       .filter((c) => c.nombre && (c.telefono || c.lid));
+    const lista = [];
+    for (const candidato of candidatos) {
+      if (!await identidadPrivada(candidato.telefono, candidato.lid)) lista.push(candidato);
+    }
     if (!lista.length) return res.json({ recibidos: 0, actualizados: 0 });
     const r = await query(
       `UPDATE leads l SET nombre = v.nombre
@@ -329,15 +411,53 @@ leadsRouter.post('/aprendizaje-envio', async (req, res, next) => {
   } catch (err) { next(err); }
 });
 
+// POST /api/leads/citas/sincronizar-chat: la extension entrega una captura del
+// chat abierto. Cada mensaje entra primero a wa_inbox y sigue el mismo flujo
+// durable que Evolution; nunca se insertan citas desde esta ruta.
+leadsRouter.post('/citas/sincronizar-chat', async (req, res, next) => {
+  try {
+    const telefono = normalizarTelefono(req.body?.telefono || '');
+    const rawLid = String(req.body?.lid || '').trim();
+    const lid = /^\d+@lid$/.test(rawLid) ? rawLid : (/^\d+$/.test(rawLid) ? `${rawLid}@lid` : '');
+    if (!telefono && !lid) return res.status(400).json({ error: 'Falta la identidad de WhatsApp.' });
+    const jid = lid || `${telefono}@s.whatsapp.net`;
+    const jidAlt = lid && telefono ? `${telefono}@s.whatsapp.net` : '';
+    const nombre = String(req.body?.nombre || '').trim().slice(0, 200) || null;
+    const mensajes = (Array.isArray(req.body?.mensajes) ? req.body.mensajes : [])
+      .filter((m) => m && typeof m.id === 'string' && m.id.trim() && typeof m.cuerpo === 'string' && m.cuerpo.trim())
+      .slice(-100);
+    if (!mensajes.length) return res.json({ recibidos: 0, procesados: 0 });
+    const eventos = mensajes.map((m) => ({
+      scope: 'extension-whatsapp-web', tipo: 'mensaje', historial: false,
+      jid: normalizarJid(jid), jidAlt: normalizarJid(jidAlt), nombre,
+      waId: m.id.trim().slice(0, 250),
+      direccion: m.direccion === 'out' ? 'out' : 'in',
+      cuerpo: m.cuerpo.trim().slice(0, 4000), media: false, tipoMensaje: 'conversation', mediaNombre: null,
+      fechaEvento: fechaDeEvento(m.fecha),
+    }));
+    const ids = await recibirEventos(eventos);
+    for (const id of ids) {
+      await procesarEntrada(id);
+    }
+    res.json({ recibidos: eventos.length, encolados: ids.length });
+  } catch (err) { next(err); }
+});
+
 // POST /api/leads/recordatorio { telefono, dias?, nota? } -> "recuerdame en N
 // dias" desde la EXTENSION: crea una cita de seguimiento; el cron de
 // recordatorios avisa por WhatsApp al numero configurado, como toda cita.
 leadsRouter.post('/recordatorio', async (req, res, next) => {
   try {
     const telefono = normalizarTelefono(req.body?.telefono || '');
-    if (!telefono) return res.status(400).json({ error: 'Falta el telefono.' });
-    const { rows } = await query('SELECT id, nombre FROM leads WHERE telefono = $1', [telefono]);
+    const rawLid = String(req.body?.lid || '').trim();
+    const lid = /^\d+@lid$/.test(rawLid) ? rawLid : (/^\d+$/.test(rawLid) ? `${rawLid}@lid` : '');
+    if (!telefono && !lid) return res.status(400).json({ error: 'Falta la identidad de WhatsApp.' });
+    const { rows } = await query(`SELECT id,nombre,telefono,lid FROM leads
+      WHERE ($1::text IS NOT NULL AND telefono=$1) OR ($2::text IS NOT NULL AND lid=$2)
+      ORDER BY id`, [telefono || null, lid || null]);
     if (!rows.length) return res.status(404).json({ error: 'No registrado.' });
+    if (new Set(rows.map(r => r.id)).size > 1) return res.status(409).json({ error: 'El teléfono y el LID apuntan a fichas distintas. Unifica la identidad antes de agendar.' });
+    const lead = rows[0];
     // Momento del recordatorio: fecha_hora exacta (ISO) si viene, si no
     // "dentro de N dias". Maximo un año a futuro.
     let cuando;
@@ -351,13 +471,21 @@ leadsRouter.post('/recordatorio', async (req, res, next) => {
       cuando = new Date(Date.now() + dias * 864e5);
     }
     const nota = String(req.body?.nota || '').trim().slice(0, 300)
-      || `Seguimiento a ${rows[0].nombre || telefono}`;
-    const { rows: cita } = await query(
-      `INSERT INTO citas (lead_id, fecha_hora, texto, recordatorio_minutos)
-       VALUES ($1, $2, $3, 5) RETURNING id, fecha_hora`,
-      [rows[0].id, cuando, nota],
-    );
-    res.json({ ok: true, ...cita[0] });
+      || `Seguimiento a ${lead.nombre || lead.telefono || lead.lid}`;
+    const cita = await transaccion(async client => {
+      await client.query('SELECT pg_advisory_xact_lock(291232,$1::int)', [lead.id]);
+      await client.query('SELECT pg_advisory_xact_lock(291233, 1)');
+      const existentes = await client.query("SELECT id,lead_id,fecha_hora FROM citas WHERE fecha_hora=$1 AND estado='pendiente'", [cuando]);
+      const propia = existentes.rows.find(c => Number(c.lead_id) === Number(lead.id));
+      if (propia) return propia;
+      if (existentes.rows.length) throw errorHttp(409, 'Ese horario ya tiene otra cita. Elige otro horario.');
+      const nueva = await client.query(
+        `INSERT INTO citas (lead_id, fecha_hora, texto, recordatorio_minutos, origen)
+         VALUES ($1, $2, $3, 5, 'manual') RETURNING id, fecha_hora`,
+        [lead.id, cuando, nota]);
+      return nueva.rows[0];
+    });
+    res.json({ ok: true, ...cita });
   } catch (err) { next(err); }
 });
 
@@ -368,7 +496,7 @@ leadsRouter.get('/por-telefono/:tel', async (req, res, next) => {
     const tel = normalizarTelefono(req.params.tel);
     if (!tel) return res.status(400).json({ error: 'Telefono invalido.' });
     const { rows } = await query(
-      `SELECT l.id, l.telefono, l.nombre, l.categoria, l.estado, l.ciudad, l.score, l.notas, l.ultimo_contacto,
+      `SELECT l.*,
               (SELECT m.direccion FROM lead_mensajes m WHERE m.lead_id = l.id ORDER BY m.fecha DESC, m.id DESC LIMIT 1) AS ultima_direccion
        FROM leads l WHERE l.telefono = $1`,
       [tel],
@@ -439,7 +567,7 @@ leadsRouter.post('/plantillas', async (req, res, next) => {
 // DELETE /api/leads/plantillas/:pid
 leadsRouter.delete('/plantillas/:pid', async (req, res, next) => {
   try {
-    if (!/^d+$/.test(req.params.pid)) return res.status(404).json({ error: 'No encontrada.' });
+    if (!/^\d+$/.test(req.params.pid)) return res.status(404).json({ error: 'No encontrada.' });
     await query('DELETE FROM plantillas WHERE id = $1', [req.params.pid]);
     res.status(204).end();
   } catch (err) { next(err); }
@@ -489,16 +617,41 @@ leadsRouter.post('/:id/aprendizaje-resultado', async (req, res, next) => {
 });
 
 // GET /api/leads/citas -> proximas citas (pendientes), para verlas en el buzon.
+leadsRouter.get('/agenda-pendientes', async (req, res, next) => {
+  try {
+    const { rows } = await query(`SELECT s.codigo,s.motivo,s.fecha_propuesta,s.vence_en,s.requiere_revision,l.nombre,l.telefono,l.lid,
+      (SELECT a.estado FROM agenda_avisos a WHERE a.solicitud_id=s.id AND a.clase='consulta') AS aviso_estado
+      FROM agenda_solicitudes s JOIN leads l ON l.id=s.lead_id
+      WHERE s.estado='pendiente' AND (s.vence_en>now() OR s.requiere_revision) AND l.categoria IN ('posible','sin_clasificar')
+      ORDER BY s.creado_en DESC LIMIT 100`);
+    res.json(rows.filter(r => !esChatExcluido(r.telefono, r.lid)));
+  } catch (err) { next(err); }
+});
+
 leadsRouter.get('/citas', async (req, res, next) => {
   try {
+    const estados = ['pendiente', 'vencida', 'realizada', 'no_asistio', 'cancelada', 'cumplida'];
+    const condiciones = [];
+    const params = [];
+    if (req.query.estado !== undefined) {
+      if (!estados.includes(req.query.estado)) throw errorHttp(400, 'Estado de cita invalido.');
+      params.push(req.query.estado); condiciones.push(`c.estado = $${params.length}`);
+    } else if (req.query.historico !== '1') condiciones.push("c.estado IN ('pendiente','vencida')");
+    if (req.query.lead_id !== undefined) {
+      if (!/^\d+$/.test(req.query.lead_id)) throw errorHttp(400, 'Lead invalido.');
+      params.push(req.query.lead_id); condiciones.push(`c.lead_id = $${params.length}`);
+    }
+    await cerrarCitasVencidas();
     const { rows } = await query(
-      `SELECT c.id, c.lead_id, c.fecha_hora, c.texto, c.recordatorio_minutos,
-              c.recordatorio_enviado_at, l.nombre, l.telefono
+      `SELECT c.*, l.nombre, l.telefono, l.lid,
+              (SELECT i.estado FROM cita_recordatorio_intentos i WHERE i.cita_id=c.id AND i.fecha_hora=c.fecha_hora) AS recordatorio_estado,
+              COALESCE((SELECT jsonb_agg(to_jsonb(e) ORDER BY e.fecha, e.id)
+                FROM cita_eventos e WHERE e.cita_id = c.id), '[]'::jsonb) AS eventos
        FROM citas c JOIN leads l ON l.id = c.lead_id
-       WHERE c.estado = 'pendiente'
-       ORDER BY c.fecha_hora`,
+       ${condiciones.length ? `WHERE ${condiciones.join(' AND ')}` : ''}
+       ORDER BY c.fecha_hora, c.id`, params,
     );
-    res.json(rows);
+    res.json(rows.filter((row) => !esChatExcluido(row.telefono, row.lid)));
   } catch (err) { next(err); }
 });
 
@@ -506,17 +659,44 @@ leadsRouter.get('/citas', async (req, res, next) => {
 leadsRouter.patch('/citas/:cid', async (req, res, next) => {
   try {
     if (!/^\d+$/.test(req.params.cid)) return res.status(404).json({ error: 'No encontrada.' });
-    if (req.body?.cancelar) {
-      await query("UPDATE citas SET estado = 'cancelada' WHERE id = $1", [req.params.cid]);
-      return res.json({ ok: true });
+    if (politicaPrivacidadConfigurada()) {
+      const { rows } = await query(`SELECT l.telefono, l.lid FROM citas c
+        JOIN leads l ON l.id=c.lead_id WHERE c.id=$1`, [req.params.cid]);
+      if (rows[0] && esChatExcluido(rows[0].telefono, rows[0].lid)) return privacidad(res);
     }
-    const min = Number(req.body?.recordatorio_minutos);
-    if (!Number.isFinite(min) || min < 1 || min > 1440) return res.status(400).json({ error: 'Minutos invalidos.' });
-    await query(
-      'UPDATE citas SET recordatorio_minutos = $1, recordatorio_enviado_at = NULL WHERE id = $2',
-      [Math.round(min), req.params.cid],
-    );
-    res.json({ ok: true });
+    const body = req.body || {};
+    const acciones = Number(Object.hasOwn(body, 'estado')) + Number(body.cancelar === true)
+      + Number(Object.hasOwn(body, 'recordatorio_minutos'));
+    if (acciones !== 1) throw errorHttp(400, 'Indique una sola accion de cita.');
+    const estado = body.cancelar === true ? 'cancelada' : body.estado;
+    if (estado !== undefined && !['realizada', 'no_asistio', 'cancelada'].includes(estado)) {
+      throw errorHttp(400, 'Resultado de cita invalido.');
+    }
+    const min = Number(body.recordatorio_minutos);
+    if (estado === undefined && (!Number.isFinite(min) || min < 1 || min > 1440)) {
+      throw errorHttp(400, 'Minutos invalidos.');
+    }
+    const cita = await transaccion(async (client) => {
+      const identidad = await client.query('SELECT lead_id FROM citas WHERE id=$1', [req.params.cid]);
+      if (!identidad.rows.length) throw errorHttp(404, 'Cita no encontrada.');
+      await client.query('SELECT pg_advisory_xact_lock(291232,$1::int)', [identidad.rows[0].lead_id]);
+      const { rows } = await client.query('SELECT * FROM citas WHERE id = $1 FOR UPDATE', [req.params.cid]);
+      if (!rows.length) throw errorHttp(404, 'Cita no encontrada.');
+      if (estado === undefined && !['pendiente', 'vencida'].includes(rows[0].estado)) {
+        throw errorHttp(409, 'La cita ya tiene un resultado.');
+      }
+      const actualizado = estado === undefined
+        ? await client.query("UPDATE citas SET recordatorio_minutos = $1, recordatorio_enviado_at = NULL, origen = 'manual' WHERE id = $2 RETURNING *", [Math.round(min), req.params.cid])
+        : await client.query("UPDATE citas SET estado = $1, origen = 'manual' WHERE id = $2 RETURNING *", [estado, req.params.cid]);
+      if (estado !== undefined) {
+        const cerradas = await client.query(`UPDATE agenda_solicitudes SET estado='descartada',motivo='Resuelta desde Citas'
+          WHERE lead_id=$1 AND estado='pendiente' AND (cita_id=$2 OR (requiere_revision AND cita_id IS NULL)) RETURNING id`,
+        [identidad.rows[0].lead_id, req.params.cid]);
+        if (cerradas.rows.length) await client.query("UPDATE agenda_avisos SET estado='omitido' WHERE solicitud_id=ANY($1::int[]) AND estado='pendiente'", [cerradas.rows.map(s=>s.id)]);
+      }
+      return actualizado.rows[0];
+    });
+    res.json({ ok: true, cita });
   } catch (err) { next(err); }
 });
 
@@ -573,23 +753,30 @@ leadsRouter.get('/', async (req, res, next) => {
       : `l.ultimo_contacto DESC NULLS LAST, l.id DESC`;
 
     const { rows } = await query(
-      `SELECT l.id, l.telefono, l.nombre, l.foto_url, l.estado, l.ciudad, l.ultimo_mensaje, l.mensajes_in,
-              l.ultimo_contacto, l.ultimo_seguimiento, l.notas,
+      `SELECT l.*,
               -- Direccion del ultimo mensaje: si es in, el lead espera respuesta.
               (SELECT m.direccion FROM lead_mensajes m WHERE m.lead_id = l.id ORDER BY m.fecha DESC, m.id DESC LIMIT 1) AS ultima_direccion
        FROM leads l ${where}
        ORDER BY ${orden} LIMIT 300`,
       params,
     );
-    res.json(rows);
+    res.json(rows.filter((lead) => !esChatExcluido(lead.telefono, lead.lid)));
   } catch (err) { next(err); }
 });
 
 // GET /api/leads/media/:archivo -> sirve la foto/PDF/audio guardado.
 // El nombre lo genera el sistema (waId saneado + extension), no el usuario.
-leadsRouter.get('/media/:archivo', (req, res) => {
+leadsRouter.get('/media/:archivo', async (req, res, next) => {
   const nombre = String(req.params.archivo);
   if (!/^[\w-]+\.[a-z0-9]{2,5}$/i.test(nombre)) return res.status(400).end();
+  try {
+    if (politicaPrivacidadConfigurada()) {
+      const { rows } = await query(`SELECT l.telefono, l.lid FROM lead_mensajes m
+        JOIN leads l ON l.id=m.lead_id WHERE m.media_archivo=$1`, [nombre]);
+      if (!rows.length) return res.status(404).end();
+      if (rows.some((row) => esChatExcluido(row.telefono, row.lid))) return privacidad(res);
+    }
+  } catch (error) { return next(error); }
   // nosniff: la extension real siempre sale del mimetype verificado al bajar
   // el archivo (ver media.js EXT{}, nunca del nombre que manda el remitente
   // por WhatsApp), pero esto evita que el navegador "adivine" otro tipo si el
@@ -625,11 +812,72 @@ leadsRouter.get('/media/:archivo', (req, res) => {
 });
 
 // GET /api/leads/:id/conversacion -> mensajes cronologicos.
+leadsRouter.get('/:id', async (req, res, next) => {
+  try {
+    const { rows } = await query('SELECT l.* FROM leads l WHERE l.id = $1', [req.params.id]);
+    if (!rows.length) throw errorHttp(404, 'Lead no encontrado.');
+    res.json(rows[0]);
+  } catch (err) { next(err); }
+});
+
+leadsRouter.get('/:id/etapas', async (req, res, next) => {
+  try {
+    const lead = await query('SELECT id FROM leads WHERE id = $1', [req.params.id]);
+    if (!lead.rows.length) throw errorHttp(404, 'Lead no encontrado.');
+    const { rows } = await query('SELECT * FROM lead_etapas WHERE lead_id = $1 ORDER BY fecha, id', [req.params.id]);
+    res.json(rows);
+  } catch (err) { next(err); }
+});
+
+leadsRouter.patch('/:id/etapa-comercial', async (req, res, next) => {
+  try {
+    const etapa = req.body?.etapa_comercial;
+    if (etapa !== null && !ESTADOS.includes(etapa)) throw errorHttp(400, 'Etapa comercial invalida.');
+    if (req.body?.nota !== undefined && typeof req.body.nota !== 'string') throw errorHttp(400, 'Nota invalida.');
+    const resultado = await transaccion(async (client) => {
+      const { rows } = await client.query('SELECT etapa_comercial, etapa_actualizada_en FROM leads WHERE id = $1 FOR UPDATE', [req.params.id]);
+      if (!rows.length) throw errorHttp(404, 'Lead no encontrado.');
+      if (rows[0].etapa_comercial === etapa) return rows[0];
+      const evento = await client.query(
+        `INSERT INTO lead_etapas(lead_id, etapa_anterior, etapa, actor, nota)
+         VALUES($1,$2,$3,$4,$5) RETURNING fecha`,
+        [req.params.id, rows[0].etapa_comercial, etapa, req.user?.email || req.user?.role || 'usuario', req.body?.nota?.trim().slice(0, 2000) || null],
+      );
+      const actualizado = await client.query(
+        'UPDATE leads SET etapa_comercial = $2, etapa_actualizada_en = $3 WHERE id = $1 RETURNING etapa_comercial, etapa_actualizada_en',
+        [req.params.id, etapa, evento.rows[0].fecha],
+      );
+      return actualizado.rows[0];
+    });
+    res.json({ ok: true, ...resultado });
+  } catch (err) { next(err); }
+});
+
+async function actualizarAtribucion(req, res, next) {
+  try {
+    const atribucion = await transaccion(async (client) => {
+      const datos = await corregirAtribucion(client, {
+        leadId: req.params.id, datos: req.body, actor: req.user?.email || req.user?.role || 'usuario',
+      });
+      if (!datos) throw errorHttp(404, 'Lead no encontrado.');
+      const { rows } = await client.query(
+        'SELECT fuente,pagina_entrada,pagina_origen,anuncio_previo,atribucion_fecha,atribucion_mensaje_id,atribucion_tipo FROM leads WHERE id = $1',
+        [req.params.id],
+      );
+      return rows[0];
+    });
+    res.json({ ok: true, ...atribucion });
+  } catch (err) { next(err); }
+}
+leadsRouter.post('/:id/atribucion', actualizarAtribucion);
+leadsRouter.patch('/:id/atribucion', actualizarAtribucion);
+
 leadsRouter.get('/:id/conversacion', async (req, res, next) => {
   try {
     const { rows: leadRows } = await query('SELECT id, telefono, lid FROM leads WHERE id = $1', [req.params.id]);
     if (!leadRows.length) return res.status(404).json({ error: 'Lead no encontrado.' });
-    res.json(await obtenerMensajesLead(req.params.id, leadRows[0]));
+    if (esChatExcluido(leadRows[0].telefono, leadRows[0].lid)) return privacidad(res);
+    res.json(await paginaConversacion(leadRows[0], req.query));
   } catch (err) { next(err); }
 });
 
@@ -712,10 +960,16 @@ leadsRouter.post('/:id/cotizacion', async (req, res, next) => {
     if (!rows.length) return res.status(404).json({ error: 'Lead no encontrado.' });
     const lead = rows[0];
     const d = lead.memoria?.datos || {};
-    const sucursales = Number(req.body?.sucursales) || 1;
+    const sucursales = req.body?.sucursales === undefined ? 1 : Number(req.body.sucursales);
+    const modalidad = req.body?.modalidad === undefined ? 'mensual' : req.body.modalidad;
+    if (!Number.isSafeInteger(sucursales) || sucursales < 1
+        || !['mensual', 'anual', 'local'].includes(modalidad)
+        || (modalidad === 'local' && sucursales > 1)) {
+      throw errorHttp(400, 'Modalidad o numero de sucursales invalido.');
+    }
 
     const base64 = await generarCotizacion({
-      nombre: lead.nombre || d.nombre, negocio: d.negocio, ciudad: d.ciudad, sucursales,
+      nombre: lead.nombre || d.nombre, negocio: d.negocio, ciudad: d.ciudad, sucursales, modalidad,
     });
 
     const resp = await enviarMedia(lead.telefono, {
@@ -772,6 +1026,7 @@ leadsRouter.post('/importar', async (req, res, next) => {
     for (const it of items) {
       const tel = normalizarTelefono(it?.telefono);
       if (!tel) continue;
+      if (await identidadPrivada(tel, it?.lid)) continue;
       await query(
         `INSERT INTO leads (telefono, nombre, estado) VALUES ($1, $2, 'nuevo')
          ON CONFLICT (telefono) DO UPDATE SET nombre = COALESCE(leads.nombre, EXCLUDED.nombre)`,
