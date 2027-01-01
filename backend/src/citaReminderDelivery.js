@@ -28,7 +28,7 @@ export function crearEntregaRecordatorio({ pool, enviarTexto, esChatExcluido, no
       try {
         const contacto = c.nombre || c.telefono || c.lid || 'contacto sin nombre';
         const telefonoTexto = c.telefono ? `\n+${c.telefono}` : '';
-        await enviarTexto(numero,`Recordatorio: ${c.texto} con ${contacto}, ${fecha} (PerÃº).${telefonoTexto}`);
+        await enviarTexto(numero,`Recordatorio: ${c.texto} con ${contacto}, ${fecha} (Perú).${telefonoTexto}`);
         await db.query("UPDATE cita_recordatorio_intentos SET estado='enviado' WHERE cita_id=$1 AND fecha_hora=$2",[c.id,c.fecha_hora]);
         await db.query("UPDATE citas SET recordatorio_enviado_at=now() WHERE id=$1 AND fecha_hora=$2 AND estado='pendiente'",[c.id,c.fecha_hora]);
       } catch {

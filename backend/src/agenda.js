@@ -75,16 +75,16 @@ export function crearAgenda({ pool, query, enviarTexto, normalizarTelefono, esCh
   }
   async function guardarCita(db, lead, mensaje, horario, ordenExplicita = false) {
     const { rows: citas } = await db.query('SELECT * FROM citas WHERE lead_id=$1 ORDER BY id DESC FOR UPDATE', [lead.id]);
-    if (citas.filter(c => c.estado === 'pendiente').length > 1) return { conflicto: 'Hay varias citas pendientes para este contacto. Revisa en Citas cuÃ¡l deseas cambiar.' };
+    if (citas.filter(c => c.estado === 'pendiente').length > 1) return { conflicto: 'Hay varias citas pendientes para este contacto. Revisa en Citas cuál deseas cambiar.' };
     const igual = citas.find(c => new Date(c.fecha_hora).getTime() === new Date(horario.fechaISO).getTime());
     // A cancellation/result is a human decision: do not silently reopen it.
-    if (igual && igual.estado !== 'pendiente') return { conflicto: 'Esa cita ya tiene un resultado o fue cancelada. RevÃ­sala en Citas.' };
+    if (igual && igual.estado !== 'pendiente') return { conflicto: 'Esa cita ya tiene un resultado o fue cancelada. Revísala en Citas.' };
     const anterior = igual ? await db.query("SELECT id FROM agenda_solicitudes WHERE cita_id=$1 AND estado='agendada' LIMIT 1", [igual.id]) : { rows: [] };
     const pendiente = citas.find(c => c.estado === 'pendiente' && c.id !== igual?.id);
     if (pendiente && !ordenExplicita) return { conflicto: 'Ya existe otra cita pendiente. Confirma si deseas cambiarla.' };
     if (pendiente && !igual) {
       const propias = await db.query("SELECT id FROM agenda_solicitudes WHERE cita_id=$1 AND estado='agendada' LIMIT 1", [pendiente.id]);
-      if (!propias.rows.length) return { conflicto: 'Hay una cita manual o anterior. RevÃ­sala en Citas antes de cambiarla.' };
+      if (!propias.rows.length) return { conflicto: 'Hay una cita manual o anterior. Revísala en Citas antes de cambiarla.' };
     }
     // Serializes appointments for the SAME lead; a second person at that time needs clarification.
     await db.query('SELECT pg_advisory_xact_lock(291233, 1)');
@@ -93,12 +93,12 @@ export function crearAgenda({ pool, query, enviarTexto, normalizarTelefono, esCh
     if (ocupadas.length) return { conflicto: 'Ese horario ya tiene otra cita. Indica otro horario.' };
     let cita = igual;
     if (!cita && pendiente) {
-      const r = await db.query(`UPDATE citas SET fecha_hora=$2,texto='Demo / reuniÃ³n por WhatsApp',
+      const r = await db.query(`UPDATE citas SET fecha_hora=$2,texto='Demo / reunión por WhatsApp',
         recordatorio_enviado_at=NULL WHERE id=$1 RETURNING *`, [pendiente.id, horario.fechaISO]);
       cita = r.rows[0];
     } else if (!cita) {
       const r = await db.query(`INSERT INTO citas (lead_id,fecha_hora,texto,origen)
-        VALUES ($1,$2,'Demo / reuniÃ³n por WhatsApp','manual') RETURNING *`, [lead.id, horario.fechaISO]);
+        VALUES ($1,$2,'Demo / reunión por WhatsApp','manual') RETURNING *`, [lead.id, horario.fechaISO]);
       cita = r.rows[0];
     }
     let { rows } = await db.query(`UPDATE agenda_solicitudes SET estado='agendada',cita_id=$2,
@@ -150,7 +150,7 @@ export function crearAgenda({ pool, query, enviarTexto, normalizarTelefono, esCh
       // a cancelled agreement. The owner must explicitly resolve this change.
       const { rows: anteriores } = await db.query("UPDATE agenda_solicitudes SET estado='descartada' WHERE lead_id=$1 AND estado='pendiente' RETURNING id", [lead.id]);
       if (anteriores.length) await db.query("UPDATE agenda_avisos SET estado='omitido' WHERE solicitud_id=ANY($1::int[]) AND estado='pendiente'", [anteriores.map(s => s.id)]);
-      const revision = await solicitud(db, lead, m, horario, 'Se pidiÃ³ cancelar o cambiar la cita. Confirma un nuevo horario con AGENDAR, cancÃ©lala con CANCELAR o conserva el acuerdo anterior con DESCARTAR. Se pausa su recordatorio mientras lo revisas.', true);
+      const revision = await solicitud(db, lead, m, horario, 'Se pidió cancelar o cambiar la cita. Confirma un nuevo horario con AGENDAR, cancélala con CANCELAR o conserva el acuerdo anterior con DESCARTAR. Se pausa su recordatorio mientras lo revisas.', true);
       const { rows: candidatas } = await db.query("SELECT id FROM citas WHERE lead_id=$1 AND estado='pendiente' FOR UPDATE", [lead.id]);
       // Bind the question to ONE existing appointment, never to the entire contact.
       await db.query('UPDATE agenda_solicitudes SET cita_id=$2 WHERE id=$1', [revision.id, candidatas.length === 1 ? candidatas[0].id : null]);
@@ -180,7 +180,7 @@ export function crearAgenda({ pool, query, enviarTexto, normalizarTelefono, esCh
       if (!s.cita_id) {
         const pendientes = await db.query("SELECT id FROM citas WHERE lead_id=$1 AND estado='pendiente' FOR UPDATE", [s.lead_id]);
         if (pendientes.rows.length) {
-          await db.query("UPDATE agenda_solicitudes SET motivo='No hay una cita Ãºnica identificada para cancelar. Revisa en Citas cuÃ¡l corresponde.' WHERE id=$1", [s.id]);
+          await db.query("UPDATE agenda_solicitudes SET motivo='No hay una cita única identificada para cancelar. Revisa en Citas cuál corresponde.' WHERE id=$1", [s.id]);
           await db.query(`INSERT INTO agenda_avisos(solicitud_id,clase) VALUES($1,'consulta')
             ON CONFLICT(solicitud_id,clase) DO UPDATE SET estado='pendiente',creado_en=now()`, [s.id]);
           return;
@@ -245,8 +245,8 @@ export function crearAgenda({ pool, query, enviarTexto, normalizarTelefono, esCh
       }
       const contacto = contactoTexto(a);
       const texto = a.clase === 'resultado'
-        ? `Agendado para ${fechaTexto(a.fecha_propuesta)} (hora de PerÃº).\nContacto: ${contacto}.\nGuardado en Citas. Recordatorio segÃºn la cita. No se enviÃ³ otra confirmaciÃ³n al cliente.`
-        : `Agenda ${a.codigo} Â· Contacto ${contacto}\n${a.motivo}\n${a.fecha_propuesta ? `Propuesta: ${fechaTexto(a.fecha_propuesta)} (PerÃº).\n` : ''}Para guardarla responde en este chat:\nAGENDAR ${a.codigo} DD/MM/AAAA HH:MM\nUsa hora de 24 horas, por ejemplo 17:00 para 5 p. m.\n${a.requiere_revision ? `Para cancelar la cita: CANCELAR ${a.codigo}.\n` : ''}Para descartar esta propuesta: DESCARTAR ${a.codigo}.\nTodavÃ­a no hay una cita nueva guardada.`;
+        ? `Agendado para ${fechaTexto(a.fecha_propuesta)} (hora de Perú).\nContacto: ${contacto}.\nGuardado en Citas. Recordatorio según la cita. No se envió otra confirmación al cliente.`
+        : `Agenda ${a.codigo} · Contacto ${contacto}\n${a.motivo}\n${a.fecha_propuesta ? `Propuesta: ${fechaTexto(a.fecha_propuesta)} (Perú).\n` : ''}Para guardarla responde en este chat:\nAGENDAR ${a.codigo} DD/MM/AAAA HH:MM\nUsa hora de 24 horas, por ejemplo 17:00 para 5 p. m.\n${a.requiere_revision ? `Para cancelar la cita: CANCELAR ${a.codigo}.\n` : ''}Para descartar esta propuesta: DESCARTAR ${a.codigo}.\nTodavía no hay una cita nueva guardada.`;
       // Reserve BEFORE the network call. A crash/timeout is uncertain, never blindly resend.
       const r = await query(`UPDATE agenda_avisos a SET estado='enviando' WHERE a.id=$1 AND a.estado='pendiente'
         AND EXISTS (SELECT 1 FROM agenda_solicitudes s WHERE s.id=a.solicitud_id
