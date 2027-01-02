@@ -1,4 +1,5 @@
 import { esChatExcluido } from './waPrivacy.js';
+import { interesNegocio } from './autoResponsePolicy.js';
 
 // Separate namespace from inbox (291229) and history sync (291230).
 const LOCK_NAMESPACE = 291231;
@@ -23,7 +24,7 @@ export function triggerVigente(trigger, now = Date.now()) {
 export function crearAutorrespondedorSeguro({ pool, esperar, enviarTexto, guardarMensaje,
   memoriaAlDia, sugerirRespuesta, mensajePrimerContacto, now = Date.now, random = Math.random }) {
   let activos = 0;
-  return async function responder(trigger, primerContacto = false) {
+  return async function responder(trigger, primerContacto = false, permitirSinClasificar = false) {
     if (!trigger?.waId || !Number.isSafeInteger(Number(trigger.leadId)) || Number(trigger.leadId) <= 0) return;
     if (esChatExcluido(trigger.telefono)) return;
     // fechaRecepcion may not be returned by the inbox: the persisted trigger is
@@ -56,7 +57,7 @@ export function crearAutorrespondedorSeguro({ pool, esperar, enviarTexto, guarda
       const validar = async () => {
         const { rows } = await client.query(`SELECT l.*,
             (SELECT valor FROM config WHERE clave = $3) AS habilitado,
-            t.fecha AS trigger_fecha, t.fecha_recepcion AS trigger_recepcion,
+            t.fecha AS trigger_fecha, t.fecha_recepcion AS trigger_recepcion, t.cuerpo AS trigger_cuerpo,
             EXISTS (SELECT 1 FROM lead_mensajes m WHERE m.lead_id = l.id
               AND ((m.id > t.id AND m.direccion IN ('in', 'out'))
                 OR (m.direccion = 'in' AND m.fecha > t.fecha)
@@ -67,13 +68,16 @@ export function crearAutorrespondedorSeguro({ pool, esperar, enviarTexto, guarda
         [trigger.leadId, trigger.waId, primerContacto ? 'auto_primer_contacto' : 'auto_responder_claves', primerContacto]);
         const lead = rows[0];
         if (lead && esChatExcluido(lead.telefono, lead.lid)) return null;
-        if (!lead || lead.telefono !== trigger.telefono || lead.categoria !== 'posible'
+        const categoriaPermitida = lead?.categoria === 'posible'
+          || (permitirSinClasificar && lead?.categoria === 'sin_clasificar' && interesNegocio(lead.trigger_cuerpo));
+        if (!lead || lead.telefono !== trigger.telefono
             || lead.habilitado === 'false' || lead.superado
             || (lead.bot_pausado_hasta && timestamp(lead.bot_pausado_hasta) > now())
             || timestamp(lead.trigger_fecha) !== timestamp(trigger.fechaEvento)
             || !triggerVigente({ waId: trigger.waId, fechaEvento: lead.trigger_fecha,
               fechaRecepcion: lead.trigger_recepcion }, now())
-            || (trigger.fechaRecepcion != null && !triggerVigente(trigger, now()))) return null;
+            || (trigger.fechaRecepcion != null && !triggerVigente(trigger, now()))
+            || !categoriaPermitida) return null;
         return lead;
       };
       if (!await validar()) return;
@@ -83,7 +87,7 @@ export function crearAutorrespondedorSeguro({ pool, esperar, enviarTexto, guarda
       let cuerpo;
       if (primerContacto) cuerpo = mensajePrimerContacto();
       else {
-        const memoria = await memoriaAlDia(trigger.leadId).catch(() => null);
+        const memoria = permitirSinClasificar ? null : await memoriaAlDia(trigger.leadId).catch(() => null);
         const { rows: mensajes } = await client.query(
           'SELECT direccion, cuerpo, fecha FROM lead_mensajes WHERE lead_id = $1 ORDER BY fecha DESC, id DESC LIMIT 32',
           [trigger.leadId]);

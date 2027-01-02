@@ -49,20 +49,25 @@ export async function autoResponderPrimerContacto(trigger) {
   return responderSeguro(trigger, true);
 }
 
-export async function autoResponderPalabraClave(trigger) {
-  return responderSeguro(trigger, false);
+export async function autoResponderPalabraClave(trigger, permitirSinClasificar = false) {
+  return responderSeguro(trigger, false, permitirSinClasificar);
 }
 
 export function programarEfectos(resultado) {
   if (!resultado?.nuevo || resultado.reintento || !resultado.evento || resultado.evento.historial) return;
   const { leadId, categoria, primerContacto, telefono, evento: e } = resultado;
-  if (categoria !== 'posible') return;
   // A LID-only contact can be stored and considered for agenda, but automatic
   // customer replies and media retrieval require a resolved phone number.
   if (!telefono) return;
   const fallo = () => console.error('[wa-webhook] efecto_fallido');
-  if (e.media) void procesarMediaMensaje({ waId: e.waId, leadId }).catch(fallo);
-  else if (categoria === 'posible' && e.direccion === 'in' && interesNegocio(e.cuerpo)) {
+  if (e.media) {
+    if (categoria === 'posible') void procesarMediaMensaje({ waId: e.waId, leadId }).catch(fallo);
+  } else if (e.direccion === 'in' && categoria === 'sin_clasificar' && interesNegocio(e.cuerpo)) {
+    // New chats are initially unclassified. A relevant first question can get
+    // an answer without changing the owner's classification decision.
+    void autoResponderPalabraClave({ leadId, telefono, waId: e.waId, fechaEvento: e.fechaEvento,
+      fechaRecepcion: resultado.fechaRecepcion ?? e.fechaRecepcion }, true).catch(fallo);
+  } else if (categoria === 'posible' && e.direccion === 'in' && interesNegocio(e.cuerpo)) {
     const responder = primerContacto ? autoResponderPrimerContacto : autoResponderPalabraClave;
     void responder({ leadId, telefono, waId: e.waId, fechaEvento: e.fechaEvento,
       fechaRecepcion: resultado.fechaRecepcion ?? e.fechaRecepcion }).catch(fallo);
